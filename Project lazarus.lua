@@ -15,6 +15,80 @@ local workspaceService = game:GetService("Workspace")
 local player = game:GetService("Players").LocalPlayer
 local mouse = player and player:GetMouse()
 
+local CRUMB_FILE = "projectlazarus_crash_trail.txt"
+local crumbBuffer = {}
+local crumbReady = false
+local crumbJob = "?"
+local crumbLast = nil
+
+local function crumb(step)
+    if not crumbReady then
+        return
+    end
+    local text = tostring(step)
+    if text == crumbLast then
+        return
+    end
+    crumbLast = text
+    pcall(function()
+        local okStamp, stamp = pcall(os.date, "%m-%d %H:%M:%S")
+        crumbBuffer[#crumbBuffer + 1] = (okStamp and stamp or "?") .. "  " .. crumbJob .. "  " .. string.sub(text, 1, 150)
+        local from = #crumbBuffer - 299
+        if from < 1 then
+            from = 1
+        end
+        local out = {}
+        for i = from, #crumbBuffer do
+            out[#out + 1] = crumbBuffer[i]
+        end
+        writefile(CRUMB_FILE, table.concat(out, "\n") .. "\n")
+        if #crumbBuffer > 300 then
+            crumbBuffer = out
+        end
+    end)
+end
+
+pcall(function()
+    local okJob, job = pcall(function()
+        return game.JobId
+    end)
+    if okJob and type(job) == "string" then
+        crumbJob = string.sub(job, 1, 8)
+    end
+    local okRead, body = pcall(function()
+        return readfile(CRUMB_FILE)
+    end)
+    if okRead and type(body) == "string" then
+        for line in string.gmatch(body, "[^\n]+") do
+            crumbBuffer[#crumbBuffer + 1] = line
+        end
+        if #crumbBuffer > 300 then
+            local kept = {}
+            for i = #crumbBuffer - 299, #crumbBuffer do
+                kept[#kept + 1] = crumbBuffer[i]
+            end
+            crumbBuffer = kept
+        end
+    end
+    crumbReady = true
+end)
+
+pcall(function()
+    _G.__projectLazarusCrumb = crumb
+end)
+
+local espState = nil
+
+local function setEspState(state)
+    if state == espState then
+        return
+    end
+    espState = state
+    crumb("esp: " .. state)
+end
+
+crumb("load: start")
+
 local settings = {
     mysteryBox = false,
     weapon = false,
@@ -64,6 +138,7 @@ local globalEnv = sharedEnv()
 local rootEnv = getfenv(0)
 local previous = globalEnv.__projectLazarus or rootEnv.__projectLazarus
 if previous then
+    crumb("reload: stop old")
     previous.alive = false
     if previous.connection then
         pcall(function()
@@ -202,6 +277,7 @@ createRow("Show weapon hints", "hints")
 applyLayout()
 applyState()
 applyVisibility()
+crumb("load: menu ready")
 
 local function createLabel(text, color)
     local l = newDrawing("Text")
@@ -228,6 +304,7 @@ local anchor = nil
 local lastRefresh = 0
 local cachedBox = nil
 local cachedAnchorPart = nil
+local cachedMissAt = 0
 local lastX = nil
 local lastY = nil
 local weaponState = { text = nil, colorKey = nil, x = nil, y = nil, shown = false }
@@ -273,18 +350,18 @@ local function resolveAnchorPart(mbox)
         return primary
     end
 
-    local okAny, anyPart = pcall(function()
-        return mbox:FindFirstChildWhichIsA("BasePart", true)
-    end)
-    if okAny and isBasePart(anyPart) then
-        return anyPart
-    end
-
     local okChild, child = pcall(function()
         return mbox:FindFirstChildWhichIsA("BasePart", false)
     end)
     if okChild and isBasePart(child) then
         return child
+    end
+
+    local okAny, anyPart = pcall(function()
+        return mbox:FindFirstChildWhichIsA("BasePart", true)
+    end)
+    if okAny and isBasePart(anyPart) then
+        return anyPart
     end
 
     return nil
@@ -301,9 +378,15 @@ local function refreshAnchor()
         return
     end
 
-    if mbox ~= cachedBox or not cachedAnchorPart then
+    local now = tick()
+    if mbox ~= cachedBox or (not cachedAnchorPart and now - cachedMissAt > 5) then
         cachedBox = mbox
+        crumb("anchor: resolve")
         cachedAnchorPart = resolveAnchorPart(mbox)
+        if not cachedAnchorPart then
+            cachedMissAt = now
+            crumb("anchor: none")
+        end
     end
 
     local part = cachedAnchorPart
@@ -316,6 +399,8 @@ local function refreshAnchor()
     end)
     if not okPos or not parent or typeof(pos) ~= "Vector3" then
         cachedAnchorPart = nil
+        cachedMissAt = now
+        crumb("anchor: lost")
         return
     end
 
@@ -1465,6 +1550,7 @@ if not hintsReady then
     statsPanel = nil
     statsRows = nil
 end
+crumb("load: hints " .. (hintsReady and "ready" or "failed"))
 
 local hintState = { key = nil, width = 0, height = 0 }
 
@@ -1526,6 +1612,7 @@ local function hideHint()
     if not hintPanel then
         return
     end
+    crumb("hint: hide")
     hintPanel.Visible = false
     hintTitle.Visible = false
     hintSub.Visible = false
@@ -1615,6 +1702,7 @@ local function showHint(info, key)
     hintState.key = key
     hintState.width = vw
     hintState.height = vh
+    crumb("hint: " .. tostring(key))
 end
 
 local lastHintCheck = 0
@@ -1657,6 +1745,7 @@ local function frame()
             dragging = false
         end
         applyVisibility()
+        crumb("menu: " .. (menuVisible and "shown" or "hidden"))
     end
     wasMenuPressed = menuDown
 
@@ -1708,6 +1797,7 @@ local function frame()
                 local row = rows[hoveredRow]
                 settings[row.key] = not settings[row.key]
                 applyState()
+                crumb("toggle: " .. row.key .. "=" .. tostring(settings[row.key]))
             end
         end
     end
@@ -1721,11 +1811,13 @@ local function frame()
     end
 
     if not settings.mysteryBox then
+        setEspState("off")
         hideAllLabels()
         return
     end
 
     if not boxLabel then
+        setEspState("nolabel")
         hideAllLabels()
         return
     end
@@ -1733,6 +1825,7 @@ local function frame()
     local interact = workspaceService:FindFirstChild("Interact")
     local mbox = interact and interact:FindFirstChild("MysteryBox")
     if not mbox then
+        setEspState("nobox")
         hideAllLabels()
         return
     end
@@ -1743,12 +1836,14 @@ local function frame()
     end
 
     if not anchor then
+        setEspState("noanchor")
         hideAllLabels()
         return
     end
 
     local screenPos, onScreen = WorldToScreen(anchor)
     if not onScreen or not screenPos then
+        setEspState("offscreen")
         hideAllLabels()
         return
     end
@@ -1756,6 +1851,7 @@ local function frame()
     local sx = screenPos.X
     local sy = screenPos.Y
     if not finiteNumber(sx) or not finiteNumber(sy) then
+        setEspState("nan")
         hideAllLabels()
         return
     end
@@ -1765,9 +1861,12 @@ local function frame()
     local vw = viewport and viewport.X or 1920
     local vh = viewport and viewport.Y or 1080
     if sx < -4000 or sy < -4000 or sx > vw + 4000 or sy > vh + 4000 then
+        setEspState("bounds")
         hideAllLabels()
         return
     end
+
+    setEspState("onscreen")
 
     if boxLabel then
         if lastX ~= sx or lastY ~= sy then
@@ -1804,6 +1903,9 @@ local function frame()
 end
 
 local lastWarn = 0
+local frameCount = 0
+
+crumb("loop: connecting")
 
 if globalEnv.__projectLazarus ~= INSTANCE then
     INSTANCE.alive = false
@@ -1820,6 +1922,7 @@ INSTANCE.connection = RunService.RenderStepped:Connect(function()
     if not INSTANCE.alive then
         return
     end
+    frameCount = frameCount + 1
     local started = tick()
     local ok, err = pcall(frame)
     if not ok then
@@ -1827,6 +1930,7 @@ INSTANCE.connection = RunService.RenderStepped:Connect(function()
         if now - lastWarn > 5 then
             lastWarn = now
             warn("ProjectLazarus: " .. tostring(err))
+            crumb("error: " .. tostring(err))
         end
         pcall(hideAllLabels)
     end
@@ -1840,6 +1944,31 @@ INSTANCE.connection = RunService.RenderStepped:Connect(function()
             INSTANCE.connection = nil
         end
         pcall(hideAllLabels)
+        crumb("stall: " .. tostring(elapsed))
         warn("ProjectLazarus: stopped after a stalled frame")
     end
+end)
+crumb("loop: running")
+
+pcall(function()
+    task.spawn(function()
+        local lastBeat = tick()
+        local fast = 0
+        while INSTANCE.alive do
+            task.wait(2)
+            local nowBeat = tick()
+            if nowBeat - lastBeat < 0.05 then
+                fast = fast + 1
+                if fast > 50 then
+                    break
+                end
+            else
+                fast = 0
+                lastBeat = nowBeat
+            end
+            if INSTANCE.alive then
+                crumb("alive f=" .. frameCount .. " mb=" .. tostring(settings.mysteryBox) .. " wh=" .. tostring(settings.hints) .. " esp=" .. tostring(espState))
+            end
+        end
+    end)
 end)
