@@ -88,6 +88,14 @@ local USEFUL_ITEMS = {
     ["Dynamite"] = Color3.fromRGB(255, 0, 0),
     ["ShotgunAmmo"] = Color3.fromRGB(255, 165, 0),
     ["MilitaryShirt"] = Color3.fromRGB(255, 165, 0),
+	["Iron"] = Color3.fromRGB(255, 0, 0),
+	["Stone wall"] = Color3.fromRGB(243, 294, 5),
+	["Stone doorway"] = Color3.fromRGB(243, 294, 5),
+	["Stone ceiling"] = Color3.fromRGB(243, 294, 5),
+	["Stone window"] = Color3.fromRGB(243, 294, 5),
+	["Foundation"] = Color3.fromRGB(243, 294, 5),
+	["Wooden door"] = Color3.fromRGB(243, 294, 5),
+	["Repair hammer"] = Color3.fromRGB(243, 294, 5),
 }
 
 local CHEST_COLORS = {
