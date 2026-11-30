@@ -1,23 +1,18 @@
-loadstring(game:HttpGet("https://scripts.wabisabi.mom/wabi-sabi-ui-lib.lua"))()
-local Library = WabiSabi
+local GAME_ID = 450749276
 
-local Window = Library:CreateWindow({
-    Title = "Pony",
-    SubTitle = "",
-    Size = Vector2.new(400, 650),
-    Resize = true,
-    Theme = "Dark",
-    Translucent = false,
-    MinimizeKey = "End",
-})
-
-local Visuals = Window:AddTab({ Title = "Visuals", Icon = "eye" })
-local Raid = Window:AddTab({ Title = "Raid", Icon = "bomb" })
-local Settings = Window:AddTab({ Title = "Settings", Icon = "cog" })
+local okGame, gameId = pcall(function()
+    return game.GameId
+end)
+if not okGame or tonumber(gameId) ~= GAME_ID then
+    pcall(function()
+        notify("This script only works in Catastrophia.", "Wrong game", 4)
+    end)
+    return
+end
 
 local settings = {
     enabled = false,
-    maxDistance = 1000,
+    maxDistance = 2000,
     showMilitaryCrate = false,
     showLoot = false,
     showResources = false,
@@ -36,10 +31,105 @@ local settings = {
     showDoors = false,
     showDoorHP = true,
     doorMaxDistance = 500,
-    updateDelay = 3,
     resourceFilter = {},
     animalFilter = {},
 }
+
+local SAVE_FILE = "Catastrophia_saved_settings.txt"
+local settingsDirty = false
+local lastSave = 0
+
+local function loadSettings()
+    local okFile, hasFile = pcall(function()
+        return isfile(SAVE_FILE)
+    end)
+    if not okFile or not hasFile then
+        return
+    end
+    local okRead, data = pcall(function()
+        return readfile(SAVE_FILE)
+    end)
+    if not okRead or type(data) ~= "string" then
+        return
+    end
+    for line in string.gmatch(data, "[^\r\n]+") do
+        local key, kind, raw = string.match(line, "^([%w_]+)=(%a):(.*)$")
+        if key and kind and settings[key] ~= nil then
+            local current = settings[key]
+            if kind == "b" and type(current) == "boolean" then
+                settings[key] = raw == "true"
+            elseif kind == "n" and type(current) == "number" then
+                local num = tonumber(raw)
+                if num then
+                    settings[key] = num
+                end
+            elseif kind == "t" and type(current) == "table" then
+                local list = {}
+                for part in string.gmatch(raw, "[^,]+") do
+                    list[#list + 1] = part
+                end
+                settings[key] = list
+            end
+        end
+    end
+end
+
+local function saveSettings()
+    local lines = {}
+    for key, value in pairs(settings) do
+        local t = type(value)
+        if t == "boolean" then
+            lines[#lines + 1] = key .. "=b:" .. (value and "true" or "false")
+        elseif t == "number" then
+            lines[#lines + 1] = key .. "=n:" .. tostring(value)
+        elseif t == "table" then
+            lines[#lines + 1] = key .. "=t:" .. table.concat(value, ",")
+        end
+    end
+    table.sort(lines)
+    pcall(function()
+        writefile(SAVE_FILE, table.concat(lines, "\n") .. "\n")
+    end)
+    settingsDirty = false
+end
+
+loadSettings()
+saveSettings()
+
+local STATE = { alive = true, drawings = {}, conn = nil }
+local STATE_ENV = getfenv(0)
+local prevState = STATE_ENV.__catastrophiaState
+if prevState then
+    prevState.alive = false
+    if prevState.conn then
+        pcall(function()
+            prevState.conn:Disconnect()
+        end)
+        prevState.conn = nil
+    end
+    local oldDrawings = prevState.drawings
+    prevState.drawings = nil
+    if oldDrawings then
+        pcall(function()
+            task.wait(0.15)
+        end)
+        for i = 1, #oldDrawings do
+            pcall(function()
+                oldDrawings[i]:Remove()
+            end)
+        end
+    end
+end
+STATE_ENV.__catastrophiaState = STATE
+
+local function dnew(kind)
+    local ok, obj = pcall(Drawing.new, kind)
+    if not ok or not obj then
+        return nil
+    end
+    STATE.drawings[#STATE.drawings + 1] = obj
+    return obj
+end
 
 
 local ANIMAL_COLORS = {
@@ -60,6 +150,7 @@ local RESOURCE_COLORS = {
     ["IronOre"] = Color3.fromRGB(200, 150, 50),
     ["SulfurOre"] = Color3.fromRGB(255, 255, 0),
     ["Barrel"] = Color3.fromRGB(255, 140, 0),
+    ["Golden berry"] = Color3.fromRGB(255, 205, 40),
     ["Grass"] = Color3.fromRGB(34, 139, 34),
 }
 
@@ -116,13 +207,16 @@ local IGNORED_ITEMS = {
 
 local espData = {}
 local targets = {}
+local scanPlayerPos = nil
 local dirty = true
 local lastScan = 0
 local lastWarn = 0
 local player = game.Players.LocalPlayer
+local mouse = player and player:GetMouse()
 
 local LABEL_Y_OFFSET = -12
 local SOLDIER_Y_OFFSET = -12
+local RESCAN_INTERVAL = 1
 local frameCounter = 0
 local doorCache = {}
 local lastDoorScan = 0
@@ -199,7 +293,7 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
     if not part then
         return
     end
-    if #targets >= 500 and dynamic ~= true then
+    if #targets >= 900 and dynamic ~= true then
         return
     end
     local entry = {
@@ -216,6 +310,18 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
             return part.Position
         end)
         entry.pos = ok and pos or nil
+        if scanPlayerPos and entry.pos then
+            local limit = maxDist or settings.maxDistance
+            if limit and limit > 0 then
+                local dx = scanPlayerPos.X - entry.pos.X
+                local dy = scanPlayerPos.Y - entry.pos.Y
+                local dz = scanPlayerPos.Z - entry.pos.Z
+                local reach = limit + 100
+                if dx * dx + dy * dy + dz * dz > reach * reach then
+                    return
+                end
+            end
+        end
     end
     targets[#targets + 1] = entry
 end
@@ -230,8 +336,37 @@ local function getAnimalType(model)
     return "Animal"
 end
 
+local NORMALIZED_ITEMS = {}
+for key, color in pairs(USEFUL_ITEMS) do
+    local norm = string.lower(key):gsub("[^%w]", "")
+    if NORMALIZED_ITEMS[norm] == nil then
+        NORMALIZED_ITEMS[norm] = color
+    end
+end
+
+local itemColorCache = {}
+
 local function getItemColor(itemName)
-    return USEFUL_ITEMS[itemName] or Color3.fromRGB(255, 255, 255)
+    local cached = itemColorCache[itemName]
+    if cached then
+        return cached
+    end
+    local color = USEFUL_ITEMS[itemName]
+    local norm = string.lower(itemName):gsub("[^%w]", "")
+    if not color then
+        color = NORMALIZED_ITEMS[norm]
+    end
+    if not color and norm ~= "" then
+        for key, value in pairs(NORMALIZED_ITEMS) do
+            if string.find(norm, key, 1, true) then
+                color = value
+                break
+            end
+        end
+    end
+    color = color or Color3.fromRGB(255, 255, 255)
+    itemColorCache[itemName] = color
+    return color
 end
 
 local function getResourceColor(resourceName)
@@ -259,6 +394,24 @@ local function rebuildTargets()
     targets = {}
     if not settings.enabled then
         return
+    end
+
+    scanPlayerPos = nil
+    if player then
+        local okChar, char = pcall(function()
+            return player.Character
+        end)
+        if okChar and char then
+            local hrp = findFirst(char, "HumanoidRootPart")
+            if hrp then
+                local okPos, pos = pcall(function()
+                    return hrp.Position
+                end)
+                if okPos then
+                    scanPlayerPos = pos
+                end
+            end
+        end
     end
 
     local ws = game.Workspace
@@ -303,6 +456,11 @@ local function rebuildTargets()
                     local objName = nameOf(obj)
                     if objName and matchesFilter(objName, settings.resourceFilter) then
                         addTarget(obj, objName, getResourceColor(objName), false)
+                    end
+                else
+                    local berry = findFirst(obj, "goldenberry")
+                    if isPart(berry) and matchesFilter("Golden berry", settings.resourceFilter) then
+                        addTarget(berry, "Golden berry", getResourceColor("Golden berry"), false)
                     end
                 end
             end
@@ -448,33 +606,35 @@ local function rebuildTargets()
     end
 
     if settings.showDoors then
-        if tick() - lastDoorScan > 10 or #doorCache == 0 then
+        if lastDoorScan == 0 or tick() - lastDoorScan > 10 then
             doorCache = {}
             local buildings = findFirst(ws, "Buildings")
             if buildings then
                 local bKids = childrenOf(buildings)
                 for i = 1, #bKids do
-                    if #doorCache >= 150 then
-                        break
-                    end
                     local cKids = childrenOf(bKids[i])
                     for j = 1, #cKids do
-                        if #doorCache >= 150 then
-                            break
-                        end
                         local child = cKids[j]
                         local childName = nameOf(child)
                         if childName == "Doorway" or childName == "StoneDoorway" then
                             local pKids = childrenOf(child)
                             for k = 1, #pKids do
-                                if #doorCache >= 150 then
-                                    break
-                                end
-                                local part = pKids[k]
-                                if isPart(part) then
-                                    local doorName = nameOf(part)
+                                local node = pKids[k]
+                                if isPart(node) then
+                                    local doorName = nameOf(node)
                                     if doorName == "Door" or doorName == "MetalDoor" then
-                                        doorCache[#doorCache + 1] = { part = part, name = doorName }
+                                        doorCache[#doorCache + 1] = { part = node, name = doorName }
+                                    end
+                                else
+                                    local inner = childrenOf(node)
+                                    for m = 1, #inner do
+                                        local innerNode = inner[m]
+                                        if isPart(innerNode) then
+                                            local doorName = nameOf(innerNode)
+                                            if doorName == "Door" or doorName == "MetalDoor" then
+                                                doorCache[#doorCache + 1] = { part = innerNode, name = doorName }
+                                            end
+                                        end
                                     end
                                 end
                             end
@@ -530,9 +690,15 @@ local function rebuildTargets()
 end
 
 local function getOrCreateLabel(index)
+    if index > 500 then
+        return nil
+    end
     local data = espData[index]
     if not data then
-        local label = Drawing.new("Text")
+        local label = dnew("Text")
+        if not label then
+            return nil
+        end
         label.Outline = true
         label.Font = Drawing.Fonts.SystemBold
         label.Size = 11
@@ -549,6 +715,26 @@ local function getOrCreateLabel(index)
         espData[index] = data
     end
     return data
+end
+
+local POOL_MIN = 160
+local poolWarming = true
+
+local function warmPool()
+    if not poolWarming then
+        return
+    end
+    local made = 0
+    while #espData < POOL_MIN and made < 12 do
+        if not getOrCreateLabel(#espData + 1) then
+            poolWarming = false
+            return
+        end
+        made = made + 1
+    end
+    if #espData >= POOL_MIN then
+        poolWarming = false
+    end
 end
 
 local function hideAll()
@@ -584,6 +770,10 @@ local function getPlayerPosition()
     return nil
 end
 
+local function partPosition(part)
+    return part.Position
+end
+
 local function renderESP()
     frameCounter = frameCounter + 1
     local used = 0
@@ -593,9 +783,7 @@ local function renderESP()
         local target = targets[i]
         local pos = target.pos
         if target.dynamic or not pos then
-            local okPos, livePos = pcall(function()
-                return target.part.Position
-            end)
+            local okPos, livePos = pcall(partPosition, target.part)
             if okPos then
                 pos = livePos
             elseif target.dynamic then
@@ -606,8 +794,11 @@ local function renderESP()
         if pos then
             local limit = target.maxDist or settings.maxDistance
             local show = true
-            if playerPos then
-                show = (playerPos - pos).Magnitude <= limit
+            if playerPos and limit > 0 then
+                local dx = playerPos.X - pos.X
+                local dy = playerPos.Y - pos.Y
+                local dz = playerPos.Z - pos.Z
+                show = dx * dx + dy * dy + dz * dz <= limit * limit
             end
 
             if show then
@@ -615,30 +806,30 @@ local function renderESP()
                 if onScreen then
                     used = used + 1
                     local data = getOrCreateLabel(used)
+                    if data then
+                        if data.text ~= target.text then
+                            data.label.Text = target.text
+                            data.text = target.text
+                        end
 
-                    if data.text ~= target.text then
-                        data.label.Text = target.text
-                        data.text = target.text
-                    end
+                        local colorKey = target.colorKey
+                        if data.colorKey ~= colorKey then
+                            data.label.Color = target.color
+                            data.colorKey = colorKey
+                        end
 
-                    local colorKey = target.colorKey
-                    if data.colorKey ~= colorKey then
-                        data.label.Color = target.color
-                        data.colorKey = colorKey
-                    end
+                        local sx = screenPos.X
+                        local sy = screenPos.Y + (target.yOffset or LABEL_Y_OFFSET)
+                        if data.x ~= sx or data.y ~= sy then
+                            data.label.Position = Vector2.new(sx, sy)
+                            data.x = sx
+                            data.y = sy
+                        end
 
-                    local sx = screenPos.X
-                    local sy = screenPos.Y + (target.yOffset or LABEL_Y_OFFSET)
-                    local canWrite = target.dynamic or (i % 2) == (frameCounter % 2)
-                    if canWrite and (data.x ~= sx or data.y ~= sy) then
-                        data.label.Position = Vector2.new(sx, sy)
-                        data.x = sx
-                        data.y = sy
-                    end
-
-                    if not data.visible then
-                        data.label.Visible = true
-                        data.visible = true
+                        if not data.visible then
+                            data.label.Visible = true
+                            data.visible = true
+                        end
                     end
                 end
             end
@@ -664,18 +855,679 @@ end
 
 local RunService = game:GetService("RunService")
 
-RunService.RenderStepped:Connect(function()
-    if Library.Unloaded then
+local MENU_KEY = 0xA1
+local MENU_W = 560
+local MENU_H = 470
+local TITLE_H = 34
+local SIDEBAR_W = 132
+local ROW_H = 22
+local SLIDER_H = 30
+local CHECK = 13
+local POPUP_ROWS = 6
+
+local COL = {
+    title = Color3.fromRGB(13, 13, 15),
+    sidebar = Color3.fromRGB(25, 25, 28),
+    content = Color3.fromRGB(32, 32, 35),
+    border = Color3.fromRGB(52, 52, 58),
+    text = Color3.fromRGB(226, 226, 232),
+    muted = Color3.fromRGB(150, 150, 158),
+    accent = Color3.fromRGB(64, 124, 190),
+    hover = Color3.fromRGB(48, 48, 54),
+    track = Color3.fromRGB(46, 46, 51),
+    panel = Color3.fromRGB(28, 28, 31),
+}
+
+local menu = {
+    x = 80,
+    y = 80,
+    visible = true,
+    tab = 1,
+    dragging = false,
+    dragDX = 0,
+    dragDY = 0,
+    openPopup = nil,
+    popupPage = 1,
+    activeSlider = nil,
+    hoverItem = nil,
+    wasPressed = false,
+    wasMenuPressed = false,
+}
+
+local RESOURCE_OPTIONS = { "StoneOre", "IronOre", "SulfurOre", "Barrel", "Golden berry", "Grass" }
+local ANIMAL_OPTIONS = { "Pig", "Wolf", "Bear", "Alligator", "Chicken" }
+
+local uiTabs = {
+    {
+        name = "Visuals",
+        items = {
+            { kind = "toggle", label = "Master Enable", key = "enabled", master = true },
+            { kind = "section", label = "Farm" },
+            { kind = "toggle", label = "Military Crate", key = "showMilitaryCrate" },
+            { kind = "toggle", label = "Loot", key = "showLoot" },
+            { kind = "toggle", label = "Resources", key = "showResources" },
+            { kind = "multi", label = "Resource Types", key = "resourceFilter", options = RESOURCE_OPTIONS },
+            { kind = "section", label = "Mobs" },
+            { kind = "toggle", label = "Soldiers", key = "showSoldiers" },
+            { kind = "toggle", label = "Animals", key = "showAnimals" },
+            { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS },
+            { kind = "toggle", label = "Monsters", key = "showMonsters" },
+        },
+    },
+    {
+        name = "Raid",
+        items = {
+            { kind = "section", label = "Chests" },
+            { kind = "toggle", label = "Chest Small", key = "showChestSmall" },
+            { kind = "toggle", label = "Chest Large", key = "showChestLarge" },
+            { kind = "toggle", label = "Chest Private", key = "showChestPrivate" },
+            { kind = "toggle", label = "Chest Strong", key = "showChestStrong" },
+            { kind = "section", label = "Base" },
+            { kind = "toggle", label = "Doors (Laggy)", key = "showDoors" },
+            { kind = "toggle", label = "Show Door HP", key = "showDoorHP" },
+            { kind = "slider", label = "Door Max Distance", key = "doorMaxDistance", min = 100, max = 3000, step = 50, decimals = 0 },
+            { kind = "toggle", label = "Protection Signs", key = "showProtectionSigns" },
+            { kind = "toggle", label = "Raid Logger", key = "showRaidLogger" },
+            { kind = "toggle", label = "Trip Bomb", key = "showTripBomb" },
+            { kind = "section", label = "Players" },
+            { kind = "toggle", label = "Sleepers", key = "showSleepers" },
+            { kind = "toggle", label = "Sleeping Bags", key = "showSleepingBags" },
+        },
+    },
+    {
+        name = "Settings",
+        items = {
+            { kind = "slider", label = "Max Distance", key = "maxDistance", min = 100, max = 3000, step = 50, decimals = 0 },
+        },
+    },
+}
+
+local function dtext(text, size, color, bold, z)
+    local t = dnew("Text")
+    if not t then
+        return nil
+    end
+    t.Text = text
+    t.Size = size
+    t.Color = color
+    t.Font = bold and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+    t.Outline = false
+    t.Center = false
+    t.Visible = false
+    t.ZIndex = z or 20
+    return t
+end
+
+local function drect(color, z)
+    local s = dnew("Square")
+    if not s then
+        return nil
+    end
+    s.Filled = true
+    s.Color = color
+    s.Outline = false
+    s.Visible = false
+    s.ZIndex = z or 12
+    return s
+end
+
+local chrome = {}
+chrome.bg = drect(COL.content, 10)
+chrome.titleBar = drect(COL.title, 11)
+chrome.sidebar = drect(COL.sidebar, 11)
+chrome.divider = drect(COL.border, 12)
+chrome.titleText = dtext("Catastrophia", 15, COL.text, true)
+chrome.hint = dtext("R-SHIFT", 11, COL.muted, false)
+
+local hoverRect = drect(COL.hover, 15)
+hoverRect.Transparency = 0.25
+
+for i = 1, #uiTabs do
+    local tab = uiTabs[i]
+    tab.bg = drect(COL.sidebar, 12)
+    tab.text = dtext(tab.name, 13, COL.muted, false)
+end
+
+for ti = 1, #uiTabs do
+    local tab = uiTabs[ti]
+    for ii = 1, #tab.items do
+        local item = tab.items[ii]
+        if item.kind == "section" then
+            item.text = dtext(item.label, 12, COL.muted, true)
+        elseif item.kind == "toggle" then
+            item.box = drect(COL.track, 16)
+            item.text = dtext(item.label, 13, COL.text, false)
+        elseif item.kind == "slider" then
+            item.text = dtext(item.label, 13, COL.text, false)
+            item.valueText = dtext("", 12, COL.muted, false)
+            item.track = drect(COL.track, 16)
+            item.fill = drect(COL.accent, 17)
+        elseif item.kind == "multi" then
+            item.text = dtext(item.label, 13, COL.text, false)
+            item.valueText = dtext("", 12, COL.muted, false)
+            item.arrow = dtext("v", 12, COL.muted, false)
+            item.selected = {}
+            local current = settings[item.key]
+            local hasCurrent = current ~= nil and #current > 0
+            for oi = 1, #item.options do
+                item.selected[item.options[oi]] = not hasCurrent
+            end
+            if hasCurrent then
+                for oi = 1, #current do
+                    item.selected[current[oi]] = true
+                end
+            end
+        end
+    end
+end
+
+local popup = {}
+popup.bg = drect(COL.panel, 30)
+popup.title = dtext("", 12, COL.muted, true, 32)
+popup.options = {}
+for i = 1, POPUP_ROWS do
+    popup.options[i] = {
+        box = drect(COL.track, 32),
+        text = dtext("", 13, COL.text, false, 32),
+        ax = 0,
+        ay = 0,
+        aw = 0,
+        ah = 0,
+        index = nil,
+    }
+end
+popup.prev = dtext("<", 14, COL.text, true, 33)
+popup.next = dtext(">", 14, COL.text, true, 33)
+popup.page = dtext("", 11, COL.muted, false, 33)
+
+local function syncMulti(w)
+    local list = {}
+    for i = 1, #w.options do
+        if w.selected[w.options[i]] then
+            list[#list + 1] = w.options[i]
+        end
+    end
+    settings[w.key] = list
+    settingsDirty = true
+    updateESP()
+end
+
+local function applyVisibility()
+    local v = menu.visible
+    chrome.bg.Visible = v
+    chrome.titleBar.Visible = v
+    chrome.sidebar.Visible = v
+    chrome.divider.Visible = v
+    chrome.titleText.Visible = v
+    chrome.hint.Visible = v
+
+    for i = 1, #uiTabs do
+        local tab = uiTabs[i]
+        tab.bg.Visible = v
+        tab.text.Visible = v
+        local active = i == menu.tab
+        for ii = 1, #tab.items do
+            local item = tab.items[ii]
+            local show = v and active
+            item.visible = show
+            if item.kind == "section" then
+                item.text.Visible = show
+            elseif item.kind == "toggle" then
+                item.box.Visible = show
+                item.text.Visible = show
+            elseif item.kind == "slider" then
+                item.text.Visible = show
+                item.valueText.Visible = show
+                item.track.Visible = show
+                item.fill.Visible = show
+            elseif item.kind == "multi" then
+                item.text.Visible = show
+                item.valueText.Visible = show
+                item.arrow.Visible = show
+            end
+        end
+    end
+
+    local pv = v and menu.openPopup ~= nil
+    popup.bg.Visible = pv
+    popup.title.Visible = pv
+    local rowsOnPage = 0
+    if pv then
+        rowsOnPage = math.min(POPUP_ROWS, #menu.openPopup.options - (menu.popupPage - 1) * POPUP_ROWS)
+        if rowsOnPage < 0 then
+            rowsOnPage = 0
+        end
+    end
+    for i = 1, POPUP_ROWS do
+        local showRow = pv and i <= rowsOnPage
+        popup.options[i].box.Visible = showRow
+        popup.options[i].text.Visible = showRow
+    end
+    local many = pv and #menu.openPopup.options > POPUP_ROWS
+    popup.prev.Visible = many
+    popup.next.Visible = many
+    popup.page.Visible = many
+end
+
+local function layoutPopup()
+    local w = menu.openPopup
+    if not w then
+        return
+    end
+
+    local total = #w.options
+    local pages = math.max(1, math.ceil(total / POPUP_ROWS))
+    if menu.popupPage > pages then
+        menu.popupPage = pages
+    end
+    if menu.popupPage < 1 then
+        menu.popupPage = 1
+    end
+    local rowsOnPage = math.min(POPUP_ROWS, total - (menu.popupPage - 1) * POPUP_ROWS)
+    if rowsOnPage < 0 then
+        rowsOnPage = 0
+    end
+
+    local px = w.x
+    local pw = w.w
+    local ph = 26 + rowsOnPage * 22 + 24
+    local py = w.y + w.h + 2
+    if py + ph > menu.y + MENU_H then
+        py = w.y - ph - 2
+    end
+
+    popup.bg.Position = Vector2.new(px, py)
+    popup.bg.Size = Vector2.new(pw, ph)
+    popup.title.Text = w.label
+    popup.title.Position = Vector2.new(px + 10, py + 6)
+
+    for i = 1, POPUP_ROWS do
+        local row = popup.options[i]
+        if i <= rowsOnPage then
+            local index = (menu.popupPage - 1) * POPUP_ROWS + i
+            local option = w.options[index]
+            row.index = index
+            row.text.Text = option or ""
+            row.box.Position = Vector2.new(px + 10, py + 26 + (i - 1) * 22 + 3)
+            row.box.Size = Vector2.new(12, 12)
+            row.box.Color = w.selected[option] and COL.accent or COL.track
+            row.text.Position = Vector2.new(px + 28, py + 26 + (i - 1) * 22 + 1)
+            row.ax = px
+            row.ay = py + 26 + (i - 1) * 22
+            row.aw = pw
+            row.ah = 22
+            row.text.Visible = menu.visible
+            row.box.Visible = menu.visible
+        else
+            row.index = nil
+            row.text.Visible = false
+            row.box.Visible = false
+        end
+    end
+
+    popup.prev.Position = Vector2.new(px + 10, py + ph - 19)
+    popup.next.Position = Vector2.new(px + pw - 24, py + ph - 19)
+    popup.page.Text = menu.popupPage .. "/" .. pages
+    popup.page.Position = Vector2.new(px + pw / 2 - 12, py + ph - 19)
+end
+
+local function layoutMenu()
+    local x = menu.x
+    local y = menu.y
+
+    chrome.bg.Position = Vector2.new(x, y)
+    chrome.bg.Size = Vector2.new(MENU_W, MENU_H)
+    chrome.titleBar.Position = Vector2.new(x, y)
+    chrome.titleBar.Size = Vector2.new(MENU_W, TITLE_H)
+    chrome.sidebar.Position = Vector2.new(x, y + TITLE_H)
+    chrome.sidebar.Size = Vector2.new(SIDEBAR_W, MENU_H - TITLE_H)
+    chrome.divider.Position = Vector2.new(x + SIDEBAR_W, y + TITLE_H)
+    chrome.divider.Size = Vector2.new(1, MENU_H - TITLE_H)
+    chrome.titleText.Position = Vector2.new(x + 14, y + 9)
+    chrome.hint.Position = Vector2.new(x + MENU_W - 62, y + 11)
+
+    for i = 1, #uiTabs do
+        local tab = uiTabs[i]
+        tab.x = x + 8
+        tab.y = y + TITLE_H + 10 + (i - 1) * 28
+        tab.w = SIDEBAR_W - 16
+        tab.h = 24
+        tab.bg.Position = Vector2.new(tab.x, tab.y)
+        tab.bg.Size = Vector2.new(tab.w, tab.h)
+        tab.text.Position = Vector2.new(tab.x + 12, tab.y + 5)
+    end
+
+    local active = uiTabs[menu.tab]
+    local cx = x + SIDEBAR_W + 14
+    local cw = MENU_W - SIDEBAR_W - 28
+    local cy = y + TITLE_H + 10
+
+    for i = 1, #active.items do
+        local item = active.items[i]
+        item.x = cx
+        item.y = cy
+        item.w = cw
+        if item.kind == "slider" then
+            item.h = SLIDER_H
+        else
+            item.h = ROW_H
+        end
+
+        if item.kind == "section" then
+            item.text.Position = Vector2.new(cx, cy + 4)
+        elseif item.kind == "toggle" then
+            item.box.Position = Vector2.new(cx, cy + 5)
+            item.box.Size = Vector2.new(CHECK, CHECK)
+            item.text.Position = Vector2.new(cx + CHECK + 10, cy + 4)
+        elseif item.kind == "slider" then
+            item.text.Position = Vector2.new(cx, cy + 3)
+            item.valueText.Position = Vector2.new(cx + cw - 70, cy + 3)
+            item.track.Position = Vector2.new(cx, cy + 21)
+            item.track.Size = Vector2.new(cw, 4)
+            item.fill.Position = Vector2.new(cx, cy + 21)
+        elseif item.kind == "multi" then
+            item.text.Position = Vector2.new(cx, cy + 4)
+            item.valueText.Position = Vector2.new(cx + cw - 120, cy + 4)
+            item.arrow.Position = Vector2.new(cx + cw - 14, cy + 4)
+        end
+
+        cy = cy + item.h
+    end
+
+    layoutPopup()
+end
+
+local function refreshWidgets()
+    for i = 1, #uiTabs do
+        local tab = uiTabs[i]
+        local active = i == menu.tab
+        if tab.active ~= active then
+            tab.active = active
+            tab.bg.Color = active and COL.hover or COL.sidebar
+            tab.text.Color = active and COL.text or COL.muted
+            tab.text.Font = active and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+        end
+    end
+
+    local tab = uiTabs[menu.tab]
+    for i = 1, #tab.items do
+        local item = tab.items[i]
+        if item.kind == "toggle" then
+            local on = settings[item.key] == true
+            if item.on ~= on then
+                item.on = on
+                item.box.Color = on and COL.accent or COL.track
+            end
+        elseif item.kind == "slider" then
+            local value = settings[item.key] or item.min
+            local text
+            if item.decimals == 0 then
+                text = tostring(math.floor(value + 0.5))
+            else
+                text = string.format("%." .. item.decimals .. "f", value)
+            end
+            if item.valueLabel ~= text then
+                item.valueLabel = text
+                item.valueText.Text = text
+            end
+            local t = (value - item.min) / (item.max - item.min)
+            if t < 0 then
+                t = 0
+            elseif t > 1 then
+                t = 1
+            end
+            local fw = math.floor(item.w * t)
+            if item.fillW ~= fw then
+                item.fillW = fw
+                item.fill.Size = Vector2.new(fw, 4)
+            end
+        elseif item.kind == "multi" then
+            local count = 0
+            for oi = 1, #item.options do
+                if item.selected[item.options[oi]] then
+                    count = count + 1
+                end
+            end
+            local text
+            if count == 0 or count == #item.options then
+                text = "All"
+            else
+                text = count .. " selected"
+            end
+            if item.valueLabel ~= text then
+                item.valueLabel = text
+                item.valueText.Text = text
+            end
+            local arrow = menu.openPopup == item and "^" or "v"
+            if item.arrowLabel ~= arrow then
+                item.arrowLabel = arrow
+                item.arrow.Text = arrow
+            end
+        end
+    end
+end
+
+local function activateToggle(item)
+    local value = not settings[item.key]
+    settings[item.key] = value
+    settingsDirty = true
+    if item.master then
+        if not value then
+            clearESP()
+        else
+            updateESP()
+        end
+    else
+        updateESP()
+    end
+end
+
+local function setSliderFromMouse(item, mx)
+    local t = (mx - item.x) / item.w
+    if t < 0 then
+        t = 0
+    elseif t > 1 then
+        t = 1
+    end
+    local value = item.min + t * (item.max - item.min)
+    if item.step and item.step > 0 then
+        value = math.floor(value / item.step + 0.5) * item.step
+    end
+    if value < item.min then
+        value = item.min
+    elseif value > item.max then
+        value = item.max
+    end
+    if settings[item.key] ~= value then
+        settings[item.key] = value
+        settingsDirty = true
+        updateESP()
+    end
+end
+
+local function openPopup(item)
+    menu.openPopup = item
+    menu.popupPage = 1
+    applyVisibility()
+    layoutPopup()
+end
+
+local function inside(mx, my, rx, ry, rw, rh)
+    return mx >= rx and mx <= rx + rw and my >= ry and my <= ry + rh
+end
+
+local function menuFrame(mx, my, pressed)
+    local clicked = pressed and not menu.wasPressed
+    menu.wasPressed = pressed
+    hoverRect.Visible = false
+
+    if not menu.visible then
+        return
+    end
+
+    if menu.openPopup then
+        if clicked then
+            local px = popup.bg.Position.X
+            local py = popup.bg.Position.Y
+            local pw = popup.bg.Size.X
+            local ph = popup.bg.Size.Y
+            if inside(mx, my, px, py, pw, ph) then
+                local w = menu.openPopup
+                local pages = math.max(1, math.ceil(#w.options / POPUP_ROWS))
+                local rowsOnPage = math.min(POPUP_ROWS, #w.options - (menu.popupPage - 1) * POPUP_ROWS)
+                local handled = false
+                for i = 1, rowsOnPage do
+                    local row = popup.options[i]
+                    if inside(mx, my, row.ax, row.ay, row.aw, row.ah) then
+                        local option = w.options[row.index]
+                        w.selected[option] = not w.selected[option]
+                        syncMulti(w)
+                        handled = true
+                        break
+                    end
+                end
+                if not handled and pages > 1 then
+                    if inside(mx, my, popup.prev.Position.X, popup.prev.Position.Y, 16, 18) then
+                        menu.popupPage = menu.popupPage - 1
+                        handled = true
+                    elseif inside(mx, my, popup.next.Position.X, popup.next.Position.Y, 16, 18) then
+                        menu.popupPage = menu.popupPage + 1
+                        handled = true
+                    end
+                end
+                if handled then
+                    layoutPopup()
+                else
+                    menu.openPopup = nil
+                    applyVisibility()
+                end
+            else
+                menu.openPopup = nil
+                applyVisibility()
+            end
+        end
+        return
+    end
+
+    if menu.dragging then
+        if pressed then
+            local nx = mx - menu.dragDX
+            local ny = my - menu.dragDY
+            if nx ~= menu.x or ny ~= menu.y then
+                menu.x = nx
+                menu.y = ny
+                layoutMenu()
+            end
+        else
+            menu.dragging = false
+        end
+    elseif clicked then
+        if inside(mx, my, menu.x, menu.y, MENU_W, TITLE_H) then
+            menu.dragging = true
+            menu.dragDX = mx - menu.x
+            menu.dragDY = my - menu.y
+            return
+        end
+
+        for i = 1, #uiTabs do
+            local tab = uiTabs[i]
+            if inside(mx, my, tab.x, tab.y, tab.w, tab.h) then
+                if menu.tab ~= i then
+                    menu.tab = i
+                    applyVisibility()
+                    layoutMenu()
+                end
+                return
+            end
+        end
+
+        local tab = uiTabs[menu.tab]
+        for i = 1, #tab.items do
+            local item = tab.items[i]
+            if item.kind ~= "section" and inside(mx, my, item.x, item.y, item.w, item.h) then
+                if item.kind == "toggle" then
+                    activateToggle(item)
+                elseif item.kind == "multi" then
+                    openPopup(item)
+                elseif item.kind == "slider" then
+                    menu.activeSlider = item
+                    setSliderFromMouse(item, mx)
+                end
+                return
+            end
+        end
+    end
+
+    if menu.activeSlider then
+        if pressed then
+            setSliderFromMouse(menu.activeSlider, mx)
+        else
+            menu.activeSlider = nil
+        end
+    end
+
+    local hoverItem = nil
+    local tab = uiTabs[menu.tab]
+    for i = 1, #tab.items do
+        local item = tab.items[i]
+        if item.kind ~= "section" and inside(mx, my, item.x, item.y - 1, item.w, item.h + 2) then
+            hoverItem = item
+            break
+        end
+    end
+    menu.hoverItem = hoverItem
+
+    if hoverItem then
+        hoverRect.Position = Vector2.new(hoverItem.x - 6, hoverItem.y - 1)
+        hoverRect.Size = Vector2.new(hoverItem.w + 12, hoverItem.h + 2)
+        hoverRect.Visible = true
+    end
+end
+
+applyVisibility()
+layoutMenu()
+refreshWidgets()
+
+STATE.conn = RunService.RenderStepped:Connect(function()
+    if not STATE.alive then
         return
     end
     local ok, err = pcall(function()
-        local now = tick()
-        local delay = settings.updateDelay
-        if delay < 0.25 then
-            delay = 0.25
+        warmPool()
+
+        local mx = mouse and mouse.X or 0
+        local my = mouse and mouse.Y or 0
+        local pressed = ismouse1pressed()
+
+        local menuDown = iskeypressed(MENU_KEY)
+        if menuDown and not menu.wasMenuPressed and isrbxactive() then
+            menu.visible = not menu.visible
+            menu.dragging = false
+            menu.activeSlider = nil
+            if not menu.visible then
+                menu.openPopup = nil
+            end
+            applyVisibility()
+            layoutMenu()
+        end
+        menu.wasMenuPressed = menuDown
+
+        if menu.visible and isrbxactive() then
+            menuFrame(mx, my, pressed)
+        else
+            menu.wasPressed = pressed
+            hoverRect.Visible = false
         end
 
-        if dirty or now - lastScan >= delay then
+        refreshWidgets()
+
+        local now = tick()
+        if settingsDirty and now - lastSave >= 0.4 then
+            lastSave = now
+            saveSettings()
+        end
+
+        if dirty or now - lastScan >= RESCAN_INTERVAL then
             dirty = false
             lastScan = now
             rebuildTargets()
@@ -693,270 +1545,3 @@ RunService.RenderStepped:Connect(function()
         warn("ESP: " .. tostring(err))
     end
 end)
-
-Visuals:AddToggle({
-    Id = "Toggle",
-    Title = "Master Enable",
-    Default = false,
-    Callback = function(value)
-        settings.enabled = value
-        if not value then clearESP() else updateESP() end
-    end,
-})
-
-local FarmSection = Visuals:AddSection("Farm")
-FarmSection:AddToggle({
-    Id = "MilitaryCrate",
-    Title = "Military Crate",
-    Default = false,
-    Callback = function(value)
-        settings.showMilitaryCrate = value
-        updateESP()
-    end,
-})
-
-FarmSection:AddToggle({
-    Id = "Loot",
-    Title = "Loot",
-    Default = false,
-    Callback = function(value)
-        settings.showLoot = value
-        updateESP()
-    end,
-})
-
-FarmSection:AddToggle({
-    Id = "Resources",
-    Title = "Resources",
-    Default = false,
-    Callback = function(value)
-        settings.showResources = value
-        updateESP()
-    end,
-})
-
-FarmSection:AddDropdown({
-    Id = "ResourceFilter",
-    Title = "Resource Types",
-    Values = {"StoneOre", "IronOre", "SulfurOre", "Barrel", "Grass"},
-    Multi = true,
-    Default = {},
-    Callback = function(value)
-        local filters = {}
-        for option, enabled in pairs(value) do
-            if enabled then
-                table.insert(filters, option)
-            end
-        end
-        settings.resourceFilter = filters
-        updateESP()
-    end,
-})
-
-local MobsSection = Visuals:AddSection("Mobs")
-MobsSection:AddToggle({
-    Id = "Soldiers",
-    Title = "Soldiers",
-    Default = false,
-    Callback = function(value)
-        settings.showSoldiers = value
-        updateESP()
-    end,
-})
-
-MobsSection:AddToggle({
-    Id = "Animals",
-    Title = "Animals",
-    Default = false,
-    Callback = function(value)
-        settings.showAnimals = value
-        updateESP()
-    end,
-})
-
-MobsSection:AddDropdown({
-    Id = "AnimalFilter",
-    Title = "Animal Types",
-    Values = {"Pig", "Wolf", "Bear", "Alligator", "Chicken"},
-    Multi = true,
-    Default = {},
-    Callback = function(value)
-        local filters = {}
-        for option, enabled in pairs(value) do
-            if enabled then
-                table.insert(filters, option)
-            end
-        end
-        settings.animalFilter = filters
-        updateESP()
-    end,
-})
-
-MobsSection:AddToggle({
-    Id = "Monsters",
-    Title = "Monsters",
-    Default = false,
-    Callback = function(value)
-        settings.showMonsters = value
-        updateESP()
-    end,
-})
-
-local ChestsSection = Raid:AddSection("Chests")
-ChestsSection:AddToggle({
-    Id = "ChestSmall",
-    Title = "Chest Small",
-    Default = false,
-    Callback = function(value)
-        settings.showChestSmall = value
-        clearESP()
-        updateESP()
-    end,
-})
-
-ChestsSection:AddToggle({
-    Id = "ChestLarge",
-    Title = "Chest Large",
-    Default = false,
-    Callback = function(value)
-        settings.showChestLarge = value
-        clearESP()
-        updateESP()
-    end,
-})
-
-ChestsSection:AddToggle({
-    Id = "ChestPrivate",
-    Title = "Chest Private",
-    Default = false,
-    Callback = function(value)
-        settings.showChestPrivate = value
-        clearESP()
-        updateESP()
-    end,
-})
-
-ChestsSection:AddToggle({
-    Id = "ChestStrong",
-    Title = "Chest Strong",
-    Default = false,
-    Callback = function(value)
-        settings.showChestStrong = value
-        clearESP()
-        updateESP()
-    end,
-})
-
-local BaseSection = Raid:AddSection("Base")
-BaseSection:AddToggle({
-    Id = "Doors",
-    Title = "Doors (Laggy)",
-    Default = false,
-    Callback = function(value)
-        settings.showDoors = value
-        updateESP()
-    end,
-})
-
-BaseSection:AddToggle({
-    Id = "DoorHP",
-    Title = "Show Door HP",
-    Default = true,
-    Callback = function(value)
-        settings.showDoorHP = value
-        updateESP()
-    end,
-})
-
-BaseSection:AddSlider({
-    Id = "DoorDistance",
-    Title = "Door Max Distance",
-    Min = 100,
-    Max = 3000,
-    Default = 1500,
-    Callback = function(value)
-        settings.doorMaxDistance = value
-    end,
-})
-
-BaseSection:AddToggle({
-    Id = "ProtectionSigns",
-    Title = "Protection Signs",
-    Default = false,
-    Callback = function(value)
-        settings.showProtectionSigns = value
-        updateESP()
-    end,
-})
-
-BaseSection:AddToggle({
-    Id = "RaidLogger",
-    Title = "Raid Logger",
-    Default = false,
-    Callback = function(value)
-        settings.showRaidLogger = value
-        updateESP()
-    end,
-})
-
-BaseSection:AddToggle({
-    Id = "TripBomb",
-    Title = "Trip Bomb",
-    Default = false,
-    Callback = function(value)
-        settings.showTripBomb = value
-        updateESP()
-    end,
-})
-
-local PlayersSection = Raid:AddSection("Players")
-PlayersSection:AddToggle({
-    Id = "Sleepers",
-    Title = "Sleepers",
-    Default = false,
-    Callback = function(value)
-        settings.showSleepers = value
-        updateESP()
-    end,
-})
-
-PlayersSection:AddToggle({
-    Id = "SleepingBags",
-    Title = "Sleeping Bags",
-    Default = false,
-    Callback = function(value)
-        settings.showSleepingBags = value
-        updateESP()
-    end,
-})
-
-Settings:AddSlider({
-    Id = "Distance",
-    Title = "Max Distance",
-    Min = 100,
-    Max = 3000,
-    Default = 1500,
-    Callback = function(value)
-        settings.maxDistance = value
-    end,
-})
-
-Settings:AddSlider({
-    Id = "UpdateDelay",
-    Title = "Update Delay (seconds)",
-    Min = 0,
-    Max = 5,
-    Default = 3,
-    Callback = function(value)
-        settings.updateDelay = value
-    end,
-})
-
-Library:Notify({
-    Title = "Loaded",
-    Content = "Hello user!",
-    Duration = 4,
-})
-
-task.wait(999999)
-clearESP()
