@@ -209,6 +209,7 @@ local IGNORED_ITEMS = {
 
 local espData = {}
 local targets = {}
+local buildTargets = nil
 local scanPlayerPos = nil
 local dirty = true
 local lastScan = 0
@@ -295,7 +296,8 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
     if not part then
         return
     end
-    if #targets >= 900 and dynamic ~= true then
+    local list = buildTargets or targets
+    if #list >= 900 and dynamic ~= true then
         return
     end
     local entry = {
@@ -325,7 +327,7 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
             end
         end
     end
-    targets[#targets + 1] = entry
+    list[#list + 1] = entry
 end
 
 local NAMES_FILE = "Catastrophia_names_cache.txt"
@@ -542,10 +544,13 @@ local function matchesFilter(name, filters)
 end
 
 local function rebuildTargets()
-    targets = {}
     if not settings.enabled then
+        targets = {}
+        buildTargets = nil
         return
     end
+
+    buildTargets = {}
 
     scanPlayerPos = nil
     if player then
@@ -838,6 +843,9 @@ local function rebuildTargets()
             end
         end
     end
+
+    targets = buildTargets
+    buildTargets = nil
 end
 
 local function getOrCreateLabel(index)
@@ -935,7 +943,7 @@ local function renderESP()
         local pos = target.pos
         local live = target.dynamic or not pos
         if not live then
-            live = ((i + frameCounter) % 3) == 0
+            live = ((i + frameCounter) % 8) == 0
         end
         if live then
             local okPos, livePos = pcall(partPosition, target.part)
@@ -1647,18 +1655,6 @@ applyVisibility()
 layoutMenu()
 refreshWidgets()
 
-task.spawn(function()
-    while STATE.alive do
-        local now = tick()
-        if dirty or now - lastScan >= RESCAN_INTERVAL then
-            dirty = false
-            lastScan = now
-            pcall(rebuildTargets)
-        end
-        task.wait(0.25)
-    end
-end)
-
 STATE.conn = RunService.RenderStepped:Connect(function()
     if not STATE.alive then
         return
@@ -1696,6 +1692,12 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         if settingsDirty and now - lastSave >= 0.4 then
             lastSave = now
             saveSettings()
+        end
+
+        if dirty or now - lastScan >= RESCAN_INTERVAL then
+            dirty = false
+            lastScan = now
+            pcall(rebuildTargets)
         end
 
         if settings.enabled then
