@@ -123,6 +123,36 @@ if prevState then
 end
 STATE_ENV.__catastrophiaState = STATE
 
+local CRUMB_FILE = "Catastrophia_crash_trail.txt"
+local crumbs = {}
+local lastCrumb = nil
+local crumbSeq = 0
+
+local function crumb(text)
+    if text == lastCrumb then
+        return
+    end
+    lastCrumb = text
+    crumbSeq = crumbSeq + 1
+    crumbs[#crumbs + 1] = string.format("%d %s", crumbSeq, text)
+    if #crumbs > 120 then
+        table.remove(crumbs, 1)
+    end
+end
+
+local function flushCrumbs(extra)
+    local out = {}
+    for i = 1, #crumbs do
+        out[i] = crumbs[i]
+    end
+    if extra then
+        out[#out + 1] = extra
+    end
+    pcall(function()
+        writefile(CRUMB_FILE, table.concat(out, "\n") .. "\n")
+    end)
+end
+
 local function dnew(kind)
     local ok, obj = pcall(Drawing.new, kind)
     if not ok or not obj then
@@ -219,25 +249,55 @@ local mouse = player and player:GetMouse()
 
 local LABEL_Y_OFFSET = -12
 local SOLDIER_Y_OFFSET = -12
-local RESCAN_INTERVAL = 1
+local RESCAN_INTERVAL = 2
+local RENDER_INTERVAL = 1 / 120
+local lastRenderAt = 0
 local frameCounter = 0
 local doorCache = {}
 local lastDoorScan = 0
+
+local function instPosition(inst)
+    return inst.Position
+end
+
+local function instChildren(inst)
+    return inst:GetChildren()
+end
+
+local function instChild(parent, name)
+    return parent:FindFirstChild(name)
+end
+
+local function instName(inst)
+    return inst.Name
+end
+
+local function instPrimary(inst)
+    return inst.PrimaryPart
+end
+
+local function instText(inst)
+    return inst.Text
+end
+
+local function instValue(inst)
+    return inst.Value
+end
+
+local function instCharacter(plr)
+    return plr.Character
+end
 
 local function isPart(inst)
     if not inst then
         return false
     end
-    local ok, pos = pcall(function()
-        return inst.Position
-    end)
+    local ok, pos = pcall(instPosition, inst)
     return ok and typeof(pos) == "Vector3"
 end
 
 local function childrenOf(inst)
-    local ok, kids = pcall(function()
-        return inst:GetChildren()
-    end)
+    local ok, kids = pcall(instChildren, inst)
     if ok and kids then
         return kids
     end
@@ -248,9 +308,7 @@ local function findFirst(parent, name)
     if not parent then
         return nil
     end
-    local ok, child = pcall(function()
-        return parent:FindFirstChild(name)
-    end)
+    local ok, child = pcall(instChild, parent, name)
     if ok then
         return child
     end
@@ -258,9 +316,7 @@ local function findFirst(parent, name)
 end
 
 local function nameOf(inst)
-    local ok, name = pcall(function()
-        return inst.Name
-    end)
+    local ok, name = pcall(instName, inst)
     if ok then
         return name
     end
@@ -277,9 +333,7 @@ local function partFrom(model, preferredName)
             return preferred
         end
     end
-    local okPrimary, primary = pcall(function()
-        return model.PrimaryPart
-    end)
+    local okPrimary, primary = pcall(instPrimary, model)
     if okPrimary and isPart(primary) then
         return primary
     end
@@ -297,7 +351,7 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
         return
     end
     local list = buildTargets or targets
-    if #list >= 900 and dynamic ~= true then
+    if #list >= 500 and dynamic ~= true then
         return
     end
     local entry = {
@@ -310,9 +364,7 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
         yOffset = yOffset or LABEL_Y_OFFSET,
     }
     if not entry.dynamic then
-        local ok, pos = pcall(function()
-            return part.Position
-        end)
+        local ok, pos = pcall(instPosition, part)
         entry.pos = ok and pos or nil
         if scanPlayerPos and entry.pos then
             local limit = maxDist or settings.maxDistance
@@ -554,15 +606,11 @@ local function rebuildTargets()
 
     scanPlayerPos = nil
     if player then
-        local okChar, char = pcall(function()
-            return player.Character
-        end)
+        local okChar, char = pcall(instCharacter, player)
         if okChar and char then
             local hrp = findFirst(char, "HumanoidRootPart")
             if hrp then
-                local okPos, pos = pcall(function()
-                    return hrp.Position
-                end)
+                local okPos, pos = pcall(instPosition, hrp)
                 if okPos then
                     scanPlayerPos = pos
                 end
@@ -711,9 +759,7 @@ local function rebuildTargets()
                         for n = 1, 4 do
                             local label = findFirst(gui, "jmeno" .. n)
                             if label then
-                                local okText, text = pcall(function()
-                                    return label.Text
-                                end)
+                                local okText, text = pcall(instText, label)
                                 if okText and text and text ~= "" and not string.find(text, "Failed") and not string.find(text, "failed") and tonumber(text) == nil then
                                     names[#names + 1] = text
                                 end
@@ -806,9 +852,7 @@ local function rebuildTargets()
             local hp = 0
             local hpValue = findFirst(door.part, "HP")
             if hpValue then
-                local okHp, value = pcall(function()
-                    return hpValue.Value
-                end)
+                local okHp, value = pcall(instValue, hpValue)
                 if okHp and typeof(value) == "number" then
                     hp = value
                 end
@@ -848,22 +892,27 @@ local function rebuildTargets()
     buildTargets = nil
 end
 
+local MAX_LABELS = 120
+
 local function getOrCreateLabel(index)
-    if index > 500 then
+    if index > MAX_LABELS then
         return nil
     end
-    local data = espData[index]
-    if not data then
+    return espData[index]
+end
+
+local function buildLabelPool()
+    for i = 1, MAX_LABELS do
         local label = dnew("Text")
         if not label then
-            return nil
+            break
         end
         label.Outline = true
         label.Font = Drawing.Fonts.SystemBold
         label.Size = 11
         label.Center = true
         label.Visible = false
-        data = {
+        espData[i] = {
             label = label,
             text = nil,
             colorKey = nil,
@@ -871,30 +920,10 @@ local function getOrCreateLabel(index)
             y = nil,
             visible = false,
         }
-        espData[index] = data
-    end
-    return data
-end
-
-local POOL_MIN = 160
-local poolWarming = true
-
-local function warmPool()
-    if not poolWarming then
-        return
-    end
-    local made = 0
-    while #espData < POOL_MIN and made < 12 do
-        if not getOrCreateLabel(#espData + 1) then
-            poolWarming = false
-            return
-        end
-        made = made + 1
-    end
-    if #espData >= POOL_MIN then
-        poolWarming = false
     end
 end
+
+buildLabelPool()
 
 local function hideAll()
     for i = 1, #espData do
@@ -910,9 +939,7 @@ local function getPlayerPosition()
     if not player then
         return nil
     end
-    local okChar, char = pcall(function()
-        return player.Character
-    end)
+    local okChar, char = pcall(instCharacter, player)
     if not okChar or not char then
         return nil
     end
@@ -920,38 +947,29 @@ local function getPlayerPosition()
     if not hrp then
         return nil
     end
-    local okPos, pos = pcall(function()
-        return hrp.Position
-    end)
+    local okPos, pos = pcall(instPosition, hrp)
     if okPos then
         return pos
     end
     return nil
 end
 
-local function partPosition(part)
-    return part.Position
-end
-
 local function renderESP()
     frameCounter = frameCounter + 1
     local used = 0
     local playerPos = getPlayerPosition()
+    local camera = game.Workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize
+    local vw = viewport and viewport.X or 1920
+    local vh = viewport and viewport.Y or 1080
 
     for i = 1, #targets do
         local target = targets[i]
         local pos = target.pos
-        local live = target.dynamic or not pos
-        if not live then
-            live = ((i + frameCounter) % 8) == 0
-        end
-        if live then
-            local okPos, livePos = pcall(partPosition, target.part)
+        if target.dynamic or not pos then
+            local okPos, livePos = pcall(instPosition, target.part)
             if okPos then
                 pos = livePos
-                if not target.dynamic then
-                    target.pos = livePos
-                end
             elseif target.dynamic then
                 pos = nil
             end
@@ -986,15 +1004,19 @@ local function renderESP()
 
                         local sx = math.floor(screenPos.X + 0.5)
                         local sy = math.floor(screenPos.Y + 0.5) + (target.yOffset or LABEL_Y_OFFSET)
-                        if data.x ~= sx or data.y ~= sy then
-                            data.label.Position = Vector2.new(sx, sy)
-                            data.x = sx
-                            data.y = sy
-                        end
-
-                        if not data.visible then
-                            data.label.Visible = true
-                            data.visible = true
+                        if sx > -vw - 100 and sx < vw + 100 and sy > -vh - 100 and sy < vh + 100 then
+                            if data.x ~= sx or data.y ~= sy then
+                                data.label.Position = Vector2.new(sx, sy)
+                                data.x = sx
+                                data.y = sy
+                            end
+                            if not data.visible then
+                                data.label.Visible = true
+                                data.visible = true
+                            end
+                        elseif data.visible then
+                            data.label.Visible = false
+                            data.visible = false
                         end
                     end
                 end
@@ -1660,8 +1682,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         return
     end
     local ok, err = pcall(function()
-        warmPool()
-
         local mx = mouse and mouse.X or 0
         local my = mouse and mouse.Y or 0
         local pressed = ismouse1pressed()
@@ -1697,11 +1717,16 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         if dirty or now - lastScan >= RESCAN_INTERVAL then
             dirty = false
             lastScan = now
+            crumb("scan")
             pcall(rebuildTargets)
+            crumb("scan done")
         end
 
         if settings.enabled then
-            renderESP()
+            if now - lastRenderAt >= RENDER_INTERVAL then
+                lastRenderAt = now
+                renderESP()
+            end
         else
             hideAll()
         end
@@ -1709,6 +1734,24 @@ STATE.conn = RunService.RenderStepped:Connect(function()
 
     if not ok and tick() - lastWarn > 1 then
         lastWarn = tick()
+        crumb("frame error: " .. tostring(err))
+        flushCrumbs("alive f=" .. frameCounter)
         warn("ESP: " .. tostring(err))
+    end
+end)
+
+crumb("loaded")
+flushCrumbs("alive f=" .. frameCounter)
+
+task.spawn(function()
+    local lastBeat = tick()
+    while STATE.alive do
+        task.wait(2)
+        local now = tick()
+        if now - lastBeat < 0.05 then
+            break
+        end
+        lastBeat = now
+        flushCrumbs("alive f=" .. frameCounter)
     end
 end)
