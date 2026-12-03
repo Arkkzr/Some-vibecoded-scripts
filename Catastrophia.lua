@@ -13,6 +13,7 @@ end
 local settings = {
     enabled = false,
     maxDistance = 2000,
+    resolveNames = true,
     showMilitaryCrate = false,
     showLoot = false,
     showResources = false,
@@ -174,6 +175,7 @@ local USEFUL_ITEMS = {
     ["PajamaShirt"] = Color3.fromRGB(255, 0, 0),
     ["PajamaPants"] = Color3.fromRGB(255, 0, 0),
     ["KevlarShirt"] = Color3.fromRGB(255, 0, 0),
+    ["AssaultRifle"] = Color3.fromRGB(255, 0, 0),
     ["Revolver"] = Color3.fromRGB(255, 0, 0),
     ["Shotgun"] = Color3.fromRGB(255, 0, 0),
     ["Dynamite"] = Color3.fromRGB(255, 0, 0),
@@ -326,6 +328,148 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
     targets[#targets + 1] = entry
 end
 
+local NAMES_FILE = "Catastrophia_names_cache.txt"
+local nameCache = {}
+local nameQueue = {}
+local nameQueued = {}
+local nameRetry = {}
+local nameAttempts = {}
+local nameDead = {}
+local nameWrites = 0
+local httpDelay = 1
+
+local function loadNameCache()
+    local okFile, hasFile = pcall(function()
+        return isfile(NAMES_FILE)
+    end)
+    if not okFile or not hasFile then
+        return
+    end
+    local okRead, data = pcall(function()
+        return readfile(NAMES_FILE)
+    end)
+    if not okRead or type(data) ~= "string" then
+        return
+    end
+    for line in string.gmatch(data, "[^\r\n]+") do
+        local id, name = string.match(line, "^(%d+)=(.*)$")
+        if id and name and #name > 0 then
+            nameCache[id] = name
+        end
+    end
+end
+
+local function saveNameCache()
+    local lines = {}
+    for id, name in pairs(nameCache) do
+        lines[#lines + 1] = id .. "=" .. name
+    end
+    table.sort(lines)
+    pcall(function()
+        writefile(NAMES_FILE, table.concat(lines, "\n") .. "\n")
+    end)
+end
+
+local function requestName(id)
+    if not settings.resolveNames then
+        return
+    end
+    if nameCache[id] or nameQueued[id] or nameDead[id] or nameRetry[id] then
+        return
+    end
+    if #nameQueue > 400 then
+        return
+    end
+    nameQueued[id] = true
+    nameQueue[#nameQueue + 1] = id
+end
+
+local function modelUserId(model)
+    local raw = nameOf(model)
+    if not raw then
+        return nil
+    end
+    local id = string.match(raw, "^%s*(%d+)%s*$")
+    if id then
+        return id
+    end
+    id = string.match(raw, "(%d%d%d%d%d%d*)")
+    if id then
+        return id
+    end
+    return nil
+end
+
+local function playerLabel(model, fallback)
+    local id = modelUserId(model)
+    if not id then
+        return fallback
+    end
+    local cached = nameCache[id]
+    if cached then
+        return cached
+    end
+    requestName(id)
+    return fallback
+end
+
+loadNameCache()
+saveNameCache()
+
+task.spawn(function()
+    while STATE.alive do
+        local now = tick()
+        for id, readyAt in pairs(nameRetry) do
+            if now >= readyAt then
+                nameRetry[id] = nil
+                if not nameQueued[id] and not nameCache[id] and not nameDead[id] then
+                    nameQueued[id] = true
+                    nameQueue[#nameQueue + 1] = id
+                end
+            end
+        end
+
+        local id = table.remove(nameQueue, 1)
+        if id then
+            nameQueued[id] = nil
+            local ok, body = pcall(function()
+                return game:HttpGet("https://users.roblox.com/v1/users/" .. id)
+            end)
+            local name = nil
+            if ok and type(body) == "string" then
+                name = string.match(body, '"name":"([^"]+)"')
+            end
+            if name and #name > 0 and name ~= "null" then
+                nameCache[id] = name
+                nameAttempts[id] = nil
+                nameWrites = nameWrites + 1
+                httpDelay = 1
+                if nameWrites >= 8 then
+                    nameWrites = 0
+                    saveNameCache()
+                end
+            else
+                local attempts = (nameAttempts[id] or 0) + 1
+                if attempts >= 4 then
+                    nameAttempts[id] = nil
+                    nameDead[id] = true
+                else
+                    nameAttempts[id] = attempts
+                    nameRetry[id] = tick() + attempts * 15
+                end
+                if type(body) == "string" and (string.find(body, "429", 1, true) or string.find(body, "Too Many Requests", 1, true)) then
+                    httpDelay = math.min(httpDelay + 1, 6)
+                end
+            end
+            pcall(function()
+                task.wait(httpDelay)
+            end)
+        else
+            task.wait(0.5)
+        end
+    end
+end)
+
 local function getAnimalType(model)
     local scriptNames = { "WolfAI", "PigAI", "ChickenAI", "BearAI", "AlligatorAI" }
     for i = 1, #scriptNames do
@@ -362,6 +506,13 @@ local function getItemColor(itemName)
                 color = value
                 break
             end
+        end
+    end
+    if not color then
+        if string.find(norm, "ammo", 1, true) then
+            color = Color3.fromRGB(255, 165, 0)
+        elseif string.find(norm, "rifle", 1, true) or string.find(norm, "smg", 1, true) or string.find(norm, "gun", 1, true) then
+            color = Color3.fromRGB(255, 0, 0)
         end
     end
     color = color or Color3.fromRGB(255, 255, 255)
@@ -474,7 +625,7 @@ local function rebuildTargets()
             for i = 1, #kids do
                 local part = partFrom(kids[i], "HumanoidRootPart")
                 if part then
-                    addTarget(part, "Sleeper", Color3.fromRGB(245, 222, 179), true)
+                    addTarget(part, playerLabel(kids[i], "Sleeper"), Color3.fromRGB(245, 222, 179), true)
                 end
             end
         end
@@ -487,7 +638,7 @@ local function rebuildTargets()
             for i = 1, #kids do
                 local part = partFrom(kids[i], nil)
                 if part then
-                    addTarget(part, "Sleeping Bag", Color3.fromRGB(0, 255, 0), false)
+                    addTarget(part, playerLabel(kids[i], "Sleeping bag"), Color3.fromRGB(0, 255, 0), false)
                 end
             end
         end
@@ -782,10 +933,17 @@ local function renderESP()
     for i = 1, #targets do
         local target = targets[i]
         local pos = target.pos
-        if target.dynamic or not pos then
+        local live = target.dynamic or not pos
+        if not live then
+            live = ((i + frameCounter) % 3) == 0
+        end
+        if live then
             local okPos, livePos = pcall(partPosition, target.part)
             if okPos then
                 pos = livePos
+                if not target.dynamic then
+                    target.pos = livePos
+                end
             elseif target.dynamic then
                 pos = nil
             end
@@ -818,8 +976,8 @@ local function renderESP()
                             data.colorKey = colorKey
                         end
 
-                        local sx = screenPos.X
-                        local sy = screenPos.Y + (target.yOffset or LABEL_Y_OFFSET)
+                        local sx = math.floor(screenPos.X + 0.5)
+                        local sy = math.floor(screenPos.Y + 0.5) + (target.yOffset or LABEL_Y_OFFSET)
                         if data.x ~= sx or data.y ~= sy then
                             data.label.Position = Vector2.new(sx, sy)
                             data.x = sx
@@ -938,6 +1096,7 @@ local uiTabs = {
         name = "Settings",
         items = {
             { kind = "slider", label = "Max Distance", key = "maxDistance", min = 100, max = 3000, step = 50, decimals = 0 },
+            { kind = "toggle", label = "Resolve nicknames", key = "resolveNames" },
         },
     },
 }
@@ -1488,6 +1647,18 @@ applyVisibility()
 layoutMenu()
 refreshWidgets()
 
+task.spawn(function()
+    while STATE.alive do
+        local now = tick()
+        if dirty or now - lastScan >= RESCAN_INTERVAL then
+            dirty = false
+            lastScan = now
+            pcall(rebuildTargets)
+        end
+        task.wait(0.25)
+    end
+end)
+
 STATE.conn = RunService.RenderStepped:Connect(function()
     if not STATE.alive then
         return
@@ -1525,12 +1696,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         if settingsDirty and now - lastSave >= 0.4 then
             lastSave = now
             saveSettings()
-        end
-
-        if dirty or now - lastScan >= RESCAN_INTERVAL then
-            dirty = false
-            lastScan = now
-            rebuildTargets()
         end
 
         if settings.enabled then
