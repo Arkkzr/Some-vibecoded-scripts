@@ -1,5 +1,11 @@
-local STATE = { alive = true, conn = nil }
+-- Single-instance guard: if a live copy is already running, silently stop.
+-- No notify, no cleanup of the working copy -- just refuse to run.
 local prev = _G.__rakeRemastered
+if prev and prev.alive and (tick() - (prev.lastBeat or 0) < 2) then
+    return
+end
+
+local STATE = { alive = true, conn = nil, lastBeat = tick() }
 if prev then
     prev.alive = false
     if prev.conn then
@@ -222,46 +228,52 @@ local function colorToStr(color)
 end
 
 local allDrawings = {}
-local freeSquares = {}
-local freeTexts = {}
-local activeSquares = {}
-local activeTexts = {}
+local MAX_DRAWINGS = 1200
 
+-- Drawing.new is called directly, exactly like the old working script.
+-- Wrapping bridge calls in pcall (previous version) is what can deadlock an
+-- external executor: the call yields internally and pcall cannot resume it.
 local function createDrawing(kind)
-    local ok, obj = pcall(Drawing.new, kind)
-    if ok and obj then
-        allDrawings[#allDrawings + 1] = obj
-        return obj
+    if #allDrawings >= MAX_DRAWINGS then
+        return nil
     end
-    return nil
-end
-
-local function getSquare()
-    local obj = table.remove(freeSquares)
-    if not obj then
-        obj = createDrawing("Square")
-    end
+    local obj = Drawing.new(kind)
     if obj then
-        activeSquares[#activeSquares + 1] = obj
+        allDrawings[#allDrawings + 1] = obj
     end
     return obj
+end
+
+local function createTransientDrawing(kind)
+    return Drawing.new(kind)
+end
+
+-- Same lifecycle as the old working script: an ESP drawing exists only while
+-- its target exists, and is really :Remove()d once the target is gone. Keeping
+-- hundreds of drawings alive forever is what the old script never did.
+local function getSquare()
+    return createDrawing("Square")
 end
 
 local function getText()
-    local obj = table.remove(freeTexts)
+    return createDrawing("Text")
+end
+
+local function removeDrawing(obj)
     if not obj then
-        obj = createDrawing("Text")
+        return
     end
-    if obj then
-        activeTexts[#activeTexts + 1] = obj
+    obj.Visible = false
+    obj:Remove()
+    for i = #allDrawings, 1, -1 do
+        if allDrawings[i] == obj then
+            table.remove(allDrawings, i)
+            break
+        end
     end
-    return obj
 end
 
 local function addBox(color, thickness)
-    if #activeSquares >= 120 then
-        return nil
-    end
     local box = getSquare()
     if not box then
         return nil
@@ -276,9 +288,6 @@ local function addBox(color, thickness)
 end
 
 local function addText(text, color, size, bold, center)
-    if #activeTexts >= 220 then
-        return nil
-    end
     local label = getText()
     if not label then
         return nil
@@ -301,6 +310,10 @@ end
 -- ESP data
 -- ============================================================
 
+-- Each list keeps live entries. A drawing is created ONCE per target and is
+-- only removed when that target disappears. There is no rebuild churn during
+-- gameplay anymore -- that constant create/remove was what made the external
+-- degrade and eventually crash.
 local monsterData = {}
 local flareData = {}
 local crateData = {}
@@ -308,33 +321,68 @@ local scrapData = {}
 local trapData = {}
 local locationData = {}
 
+-- Kept for compatibility with the diffing code; the position pass runs every
+-- frame now, exactly like the old working script.
+local espDirty = true
+
+-- Removal is queued and drained a few per frame. When a wave of scrap/crates
+-- disappears at once, the old code called Drawing:Remove() hundreds of times
+-- inside a single frame -- that burst is what could lock the bridge up.
+local pendingRemovals = {}
+local pendingRemovalCount = 0
+local REMOVALS_PER_FRAME = 6
+
+local function queueRemove(obj)
+    if not obj then
+        return
+    end
+    obj.Visible = false
+    pendingRemovalCount = pendingRemovalCount + 1
+    pendingRemovals[pendingRemovalCount] = obj
+end
+
+local function flushRemovals(limit)
+    local done = 0
+    while pendingRemovalCount > 0 and done < limit do
+        local obj = pendingRemovals[pendingRemovalCount]
+        pendingRemovals[pendingRemovalCount] = nil
+        pendingRemovalCount = pendingRemovalCount - 1
+        removeDrawing(obj)
+        done = done + 1
+    end
+end
+
+local function releaseSquare(obj)
+    queueRemove(obj)
+end
+
+local function releaseText(obj)
+    queueRemove(obj)
+end
+
+local function removeEntryObjects(e)
+    releaseSquare(e.box)
+    releaseText(e.label)
+    releaseText(e.hpLabel)
+    releaseText(e.distLabel)
+    releaseText(e.itemsLabel)
+end
+
+local function clearList(list)
+    for i = #list, 1, -1 do
+        removeEntryObjects(list[i])
+        list[i] = nil
+    end
+    espDirty = true
+end
+
 local function clearESP()
-    for i = 1, #activeSquares do
-        local obj = activeSquares[i]
-        if obj then
-            pcall(function()
-                obj.Visible = false
-            end)
-            freeSquares[#freeSquares + 1] = obj
-        end
-    end
-    for i = 1, #activeTexts do
-        local obj = activeTexts[i]
-        if obj then
-            pcall(function()
-                obj.Visible = false
-            end)
-            freeTexts[#freeTexts + 1] = obj
-        end
-    end
-    activeSquares = {}
-    activeTexts = {}
-    monsterData = {}
-    flareData = {}
-    crateData = {}
-    scrapData = {}
-    trapData = {}
-    locationData = {}
+    clearList(monsterData)
+    clearList(flareData)
+    clearList(crateData)
+    clearList(scrapData)
+    clearList(trapData)
+    clearList(locationData)
 end
 
 local function anyLocation()
@@ -349,7 +397,7 @@ end
 -- Timer
 -- ============================================================
 
-local timerText = createDrawing("Text")
+local timerText = createTransientDrawing("Text")
 if timerText then
     timerText.Text = "Time: --"
     timerText.Color = COL.white
@@ -361,7 +409,7 @@ if timerText then
     timerText.Visible = settings.timer
 end
 
-local voltText = createDrawing("Text")
+local voltText = createTransientDrawing("Text")
 if voltText then
     voltText.Text = ""
     voltText.Color = Color3.fromRGB(150, 125, 255)
@@ -396,34 +444,27 @@ local function powerUsage()
     local power = game.ReplicatedStorage:FindFirstChild("PowerValues")
     if power then
         for _, item in ipairs(POWER_VALUES) do
-            local flag = power:FindFirstChild(item.name)
-            if flag then
-                local ok, value = pcall(function()
-                    return flag.Value
-                end)
-                if ok and value then
-                    total = total + item.cost
-                end
+            if power:FindFirstChild(item.name) then
+                total = total + item.cost
             end
         end
     end
     return total
 end
 
+-- Direct reads. pcall around a property read on an instance that lives behind
+-- the executor bridge can deadlock the whole script; the old script never
+-- wrapped these either.
 local function readLevelValue(level)
     if not level then
         return nil
     end
-    local ok, text = pcall(function()
-        return level.Text
-    end)
-    if ok and type(text) == "string" then
+    local text = level.Text
+    if type(text) == "string" and text ~= "" then
         return text
     end
-    local ok2, value = pcall(function()
-        return level.Value
-    end)
-    if ok2 and value ~= nil then
+    local value = level.Value
+    if value ~= nil then
         return tostring(value)
     end
     return nil
@@ -440,17 +481,10 @@ local function findVoltLevel(tool)
         end
         node = node:FindFirstChild(name)
     end
-    if node then
-        return node
-    end
-    -- Search only inside the tool subtree, never the whole player.
-    local ok, level = pcall(function()
-        return tool:FindFirstChild("Level", true)
-    end)
-    if ok then
-        return level
-    end
-    return nil
+    -- Strictly the known path. No recursive FindFirstChild(..., true): that
+    -- walks the tree through the external bridge and can block the whole
+    -- script for seconds (or hang it) when the tool contains many children.
+    return node
 end
 
 local function findVoltTool(container)
@@ -461,86 +495,76 @@ local function findVoltTool(container)
     if direct then
         return direct
     end
-    local ok, children = pcall(function()
-        return container:GetChildren()
-    end)
-    if ok and children then
-        for _, child in ipairs(children) do
-            local name = string.lower(tostring(child.Name))
-            if string.find(name, "volt", 1, true) then
-                return child
-            end
+    -- Direct children only. A recursive FindFirstChild("Voltmeter", true)
+    -- walked the whole player/PlayerGui tree through the external bridge and
+    -- could block the script for seconds (or hang it) -- it is gone.
+    local children = container:GetChildren()
+    for i = 1, #children do
+        local child = children[i]
+        local name = child.Name
+        if type(name) == "string" and string.find(string.lower(name), "volt", 1, true) then
+            return child
         end
     end
     return nil
 end
 
 -- Cache the resolved Level label per player so we do not traverse the
--- instance tree every half-second (this used to hammer the external).
+-- instance tree every half-second.
 local voltCache = {}
 
-local function voltsForPlayer(plr)
-    local cache = voltCache[plr]
-    if cache and cache.level and cache.level.Parent then
-        local text = readLevelValue(cache.level)
-        if text ~= nil then
-            text = tostring(text):gsub("%s+$", "")
-            if text ~= "" then
-                return text
-            end
+local function readVoltFrom(container)
+    local tool = findVoltTool(container)
+    if not tool then
+        return nil, nil
+    end
+    local level = findVoltLevel(tool)
+    local text = readLevelValue(level)
+    if text ~= nil then
+        text = tostring(text):gsub("%s+$", "")
+        if text ~= "" then
+            return text, level
         end
-        cache.level = nil
     end
+    return nil, nil
+end
 
-    local containers = {}
-    local backpack = plr:FindFirstChild("Backpack")
-    if backpack then
-        containers[#containers + 1] = backpack
-    end
-    local char = plr.Character
-    if char then
-        containers[#containers + 1] = char
-    end
-    local pg = plr:FindFirstChild("PlayerGui")
-    if pg then
-        containers[#containers + 1] = pg
-    end
-
-    for _, container in ipairs(containers) do
-        local tool = findVoltTool(container)
-        if tool then
-            local level = findVoltLevel(tool)
+local function voltsForPlayer(plr)
+    local now = tick()
+    local cache = voltCache[plr]
+    if cache then
+        local level = cache.level
+        if level and level.Parent then
             local text = readLevelValue(level)
             if text ~= nil then
                 text = tostring(text):gsub("%s+$", "")
                 if text ~= "" then
-                    voltCache[plr] = { level = level }
                     return text
                 end
             end
+            cache.level = nil
+        elseif cache.missAt and now - cache.missAt < 5 then
+            return nil
         end
     end
 
-    -- Last resort: one recursive lookup per player (cached once found).
-    local ok, deepTool = pcall(function()
-        return plr:FindFirstChild("Voltmeter", true)
-    end)
-    if ok and deepTool then
-        local level = findVoltLevel(deepTool)
-        local text = readLevelValue(level)
-        if text ~= nil then
-            text = tostring(text):gsub("%s+$", "")
-            if text ~= "" then
-                voltCache[plr] = { level = level }
-                return text
-            end
-        end
+    local text, level = readVoltFrom(plr:FindFirstChild("Backpack"))
+    if not text then
+        text, level = readVoltFrom(plr.Character)
     end
+    if text then
+        voltCache[plr] = { level = level }
+        return text
+    end
+    voltCache[plr] = { missAt = now }
     return nil
 end
 
 local lastTimerAt = 0
 local lastVoltAt = 0
+local lastTimerX = nil
+local lastVoltX = nil
+local lastVoltY = nil
 
 local function pruneVoltCache()
     for plr in pairs(voltCache) do
@@ -550,13 +574,21 @@ local function pruneVoltCache()
     end
 end
 
+local cachedViewport = nil
+local lastViewportAt = 0
+
 local function updateTimer(now)
-    local viewport = camera and camera.ViewportSize
+    if now - lastViewportAt >= 1 then
+        lastViewportAt = now
+        cachedViewport = camera and camera.ViewportSize
+    end
+    local viewport = cachedViewport
     local centerX = viewport and viewport.X / 2 or 0
 
     if timerText then
         if settings.timer then
-            if viewport then
+            if viewport and lastTimerX ~= centerX then
+                lastTimerX = centerX
                 timerText.Position = Vector2.new(centerX, 20)
             end
             if now - lastTimerAt >= 0.1 then
@@ -579,8 +611,10 @@ local function updateTimer(now)
         if not settings.volts then
             voltText.Visible = false
         else
-            if viewport then
-                local y = settings.timer and 44 or 20
+            local y = settings.timer and 44 or 20
+            if viewport and (lastVoltX ~= centerX or lastVoltY ~= y) then
+                lastVoltX = centerX
+                lastVoltY = y
                 voltText.Position = Vector2.new(centerX, y)
             end
             if now - lastVoltAt >= 0.5 then
@@ -630,221 +664,8 @@ local function partOf(inst)
     return nil
 end
 
-local function addressOf(inst)
-    if not inst then
-        return 0
-    end
-    local ok, addr = pcall(function()
-        return inst.Address
-    end)
-    return ok and addr or 0
-end
-
-local function updateMonsterESP()
-    if not settings.rake then
-        return
-    end
-    local rake = game.Workspace:FindFirstChild("Rake")
-    if not rake then
-        return
-    end
-    local rootPart = rake:FindFirstChild("HumanoidRootPart")
-    local humanoid = rake:FindFirstChildWhichIsA("Humanoid")
-    if not rootPart or not humanoid then
-        return
-    end
-
-    local rakeColor = getColor("rakeColor", COL.red)
-    local box = nil
-    if settings.rakeBox then
-        box = addBox(rakeColor, 2)
-    end
-    local label = nil
-    if settings.rakeName then
-        label = addText("Rake", rakeColor, 14, true, true)
-    end
-    local hpLabel = nil
-    if settings.rakeHP then
-        hpLabel = addText("HP: " .. tostring(math.floor(humanoid.Health)), COL.white, 12, true, true)
-    end
-    local distLabel = nil
-    if settings.rakeDist then
-        distLabel = addText("", COL.white, 11, false, true)
-    end
-
-    monsterData[#monsterData + 1] = {
-        box = box,
-        label = label,
-        hpLabel = hpLabel,
-        distLabel = distLabel,
-        part = rootPart,
-        humanoid = humanoid,
-    }
-end
-
-local function updateFlareESP()
-    if not settings.flare then
-        return
-    end
-    local flare = game.Workspace:FindFirstChild("FlareGunPickUp")
-    if not flare then
-        return
-    end
-    local part = partOf(flare)
-    if not part then
-        return
-    end
-
-    local flareColor = getColor("flareColor", COL.orange)
-    local box = nil
-    if settings.flareBox then
-        box = addBox(flareColor, 2)
-    end
-    local label = addText("Flare Gun", flareColor, 11, true, true)
-    local distLabel = nil
-    if settings.flareDist then
-        distLabel = addText("", flareColor, 10, false, true)
-    end
-
-    flareData[#flareData + 1] = {
-        box = box,
-        label = label,
-        distLabel = distLabel,
-        part = part,
-    }
-end
-
 local MAX_CRATES = 24
 local MAX_SCRAP = 60
-
-local function updateCrateESP()
-    if not settings.crates then
-        return
-    end
-    local debris = game.Workspace:FindFirstChild("Debris")
-    local supplyCrates = debris and debris:FindFirstChild("SupplyCrates")
-    if not supplyCrates then
-        return
-    end
-    for _, crate in ipairs(supplyCrates:GetChildren()) do
-        if #crateData >= MAX_CRATES then
-            break
-        end
-        if crate:IsA("Model") and crate.Name == "Box" then
-            local part = partOf(crate)
-            if part then
-                local crateColor = getColor("crateColor", COL.brown)
-                local box = nil
-                if settings.crateBox then
-                    box = addBox(crateColor, 2)
-                end
-                local label = addText("Crate", crateColor, 14, true, true)
-                local itemsLabel = nil
-                if settings.crateItems then
-                    itemsLabel = addText("", Color3.fromRGB(200, 200, 200), 10, false, true)
-                    local itemsFolder = crate:FindFirstChild("Items_Folder")
-                    if itemsFolder and itemsLabel then
-                        local names = {}
-                        for _, item in ipairs(itemsFolder:GetChildren()) do
-                            names[#names + 1] = item.Name
-                        end
-                        if #names > 0 then
-                            itemsLabel.Text = table.concat(names, ", ")
-                        end
-                    end
-                end
-                local distLabel = nil
-                if settings.crateDist then
-                    distLabel = addText("", COL.white, 10, false, true)
-                end
-                crateData[#crateData + 1] = {
-                    box = box,
-                    label = label,
-                    itemsLabel = itemsLabel,
-                    distLabel = distLabel,
-                    part = part,
-                }
-            end
-        end
-    end
-end
-
-local function updateScrapESP()
-    if not settings.scrap then
-        return
-    end
-    local filter = game.Workspace:FindFirstChild("Filter")
-    local scrapSpawns = filter and filter:FindFirstChild("ScrapSpawns")
-    if not scrapSpawns then
-        return
-    end
-    for _, child in ipairs(scrapSpawns:GetChildren()) do
-        if #scrapData >= MAX_SCRAP then
-            break
-        end
-        if string.find(child.Name, "ItemSpawn", 1, true) then
-            for _, item in ipairs(child:GetChildren()) do
-                if #scrapData >= MAX_SCRAP then
-                    break
-                end
-                if string.find(item.Name, "Scrap", 1, true) then
-                    local part = partOf(item)
-                    if part then
-                        local scrapColor = getColor("scrapColor", COL.brown)
-                        local label = addText("Scrap", scrapColor, 11, true, true)
-                        -- Only track entries we actually draw, otherwise the
-                        -- per-frame update list grows with every scrap item.
-                        if label then
-                            local distLabel = nil
-                            if settings.scrapDist then
-                                distLabel = addText("", COL.white, 10, false, true)
-                            end
-                            scrapData[#scrapData + 1] = {
-                                label = label,
-                                distLabel = distLabel,
-                                part = part,
-                            }
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
-local function updateTrapESP()
-    if not settings.traps then
-        return
-    end
-    local debris = game.Workspace:FindFirstChild("Debris")
-    local traps = debris and debris:FindFirstChild("Traps")
-    local trapModel = traps and traps:FindFirstChild("RakeTrapModel")
-    if not trapModel then
-        return
-    end
-    local part = partOf(trapModel)
-    if not part then
-        return
-    end
-
-    local trapColor = getColor("trapColor", COL.silver)
-    local box = nil
-    if settings.trapBox then
-        box = addBox(trapColor, 2)
-    end
-    local label = addText("Trap", trapColor, 12, true, true)
-    local distLabel = nil
-    if settings.trapDist then
-        distLabel = addText("", trapColor, 10, false, true)
-    end
-
-    trapData[#trapData + 1] = {
-        box = box,
-        label = label,
-        distLabel = distLabel,
-        part = part,
-    }
-end
 
 local LOCATIONS = {
     { key = "locPower", colorKey = "locPowerColor", label = "Power station",
@@ -870,59 +691,381 @@ local function resolvePath(names)
     return node
 end
 
-local function updateLocationESP()
+-- ---------------- entry factories ----------------
+
+local function addMonsterEntry(t)
+    local rakeColor = getColor("rakeColor", COL.red)
+    local box, label, hpLabel, distLabel
+    if settings.rakeBox then
+        box = addBox(rakeColor, 2)
+    end
+    if settings.rakeName then
+        label = addText("Rake", rakeColor, 14, true, true)
+    end
+    if settings.rakeHP then
+        hpLabel = addText("HP: " .. tostring(math.floor(t.humanoid.Health)), COL.white, 12, true, true)
+    end
+    if settings.rakeDist then
+        distLabel = addText("", COL.white, 11, false, true)
+    end
+    return { box = box, label = label, hpLabel = hpLabel, distLabel = distLabel,
+             part = t.part, humanoid = t.humanoid, c = {} }
+end
+
+local function addFlareEntry(t)
+    local flareColor = getColor("flareColor", COL.orange)
+    local box, distLabel
+    if settings.flareBox then
+        box = addBox(flareColor, 2)
+    end
+    local label = addText("Flare Gun", flareColor, 11, true, true)
+    if settings.flareDist then
+        distLabel = addText("", flareColor, 10, false, true)
+    end
+    return { box = box, label = label, distLabel = distLabel, part = t.part, c = {} }
+end
+
+local function addCrateEntry(t)
+    local crate = t.crate
+    local crateColor = getColor("crateColor", COL.brown)
+    local box, itemsLabel, distLabel
+    local itemsText = ""
+    if settings.crateBox then
+        box = addBox(crateColor, 2)
+    end
+    local label = addText("Crate", crateColor, 14, true, true)
+    if settings.crateItems then
+        itemsLabel = addText("", Color3.fromRGB(200, 200, 200), 10, false, true)
+        local folder = crate:FindFirstChild("Items_Folder")
+        if folder then
+            local names = {}
+            for _, item in ipairs(folder:GetChildren()) do
+                names[#names + 1] = item.Name
+            end
+            if #names > 0 then
+                itemsText = table.concat(names, ", ")
+                itemsLabel.Text = itemsText
+            end
+        end
+    end
+    if settings.crateDist then
+        distLabel = addText("", COL.white, 10, false, true)
+    end
+    return { box = box, label = label, itemsLabel = itemsLabel, itemsText = itemsText,
+             crate = crate, distLabel = distLabel, part = t.part, c = {} }
+end
+
+local function addScrapEntry(t)
+    local scrapColor = getColor("scrapColor", COL.brown)
+    local label = addText("Scrap", scrapColor, 11, true, true)
+    local distLabel
+    if settings.scrapDist then
+        distLabel = addText("", COL.white, 10, false, true)
+    end
+    return { label = label, distLabel = distLabel, part = t.part, c = {} }
+end
+
+local function addTrapEntry(t)
+    local trapColor = getColor("trapColor", COL.silver)
+    local box, distLabel
+    if settings.trapBox then
+        box = addBox(trapColor, 2)
+    end
+    local label = addText("Trap", trapColor, 12, true, true)
+    if settings.trapDist then
+        distLabel = addText("", trapColor, 10, false, true)
+    end
+    return { box = box, label = label, distLabel = distLabel, part = t.part, c = {} }
+end
+
+local function addLocationEntry(t)
+    local loc = t.loc
+    local color = getColor(loc.colorKey, Color3.fromRGB(110, 165, 255))
+    local label = addText(loc.label, color, 12, true, true)
+    return { label = label, part = t.part, c = {} }
+end
+
+-- ---------------- target collection ----------------
+
+local function collectMonster()
+    local list = {}
+    if not settings.rake then
+        return list
+    end
+    local rake = game.Workspace:FindFirstChild("Rake")
+    if not rake then
+        return list
+    end
+    local rootPart = rake:FindFirstChild("HumanoidRootPart")
+    local humanoid = rake:FindFirstChildWhichIsA("Humanoid")
+    if rootPart and humanoid then
+        list[1] = { part = rootPart, humanoid = humanoid }
+    end
+    return list
+end
+
+local function collectFlare()
+    local list = {}
+    if not settings.flare then
+        return list
+    end
+    local flare = game.Workspace:FindFirstChild("FlareGunPickUp")
+    local part = flare and partOf(flare)
+    if part then
+        list[1] = { part = part }
+    end
+    return list
+end
+
+local function collectCrates()
+    local list = {}
+    if not settings.crates then
+        return list
+    end
+    local debris = game.Workspace:FindFirstChild("Debris")
+    local supplyCrates = debris and debris:FindFirstChild("SupplyCrates")
+    if not supplyCrates then
+        return list
+    end
+    for _, crate in ipairs(supplyCrates:GetChildren()) do
+        if #list >= MAX_CRATES then
+            break
+        end
+        if crate:IsA("Model") and crate.Name == "Box" then
+            local part = partOf(crate)
+            if part then
+                list[#list + 1] = { part = part, crate = crate }
+            end
+        end
+    end
+    return list
+end
+
+local function collectScrap()
+    local list = {}
+    if not settings.scrap then
+        return list
+    end
+    local filter = game.Workspace:FindFirstChild("Filter")
+    local scrapSpawns = filter and filter:FindFirstChild("ScrapSpawns")
+    if not scrapSpawns then
+        return list
+    end
+    for _, child in ipairs(scrapSpawns:GetChildren()) do
+        if #list >= MAX_SCRAP then
+            break
+        end
+        if string.find(child.Name, "ItemSpawn", 1, true) then
+            for _, item in ipairs(child:GetChildren()) do
+                if #list >= MAX_SCRAP then
+                    break
+                end
+                if string.find(item.Name, "Scrap", 1, true) then
+                    local part = partOf(item)
+                    if part then
+                        list[#list + 1] = { part = part }
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function collectTraps()
+    local list = {}
+    if not settings.traps then
+        return list
+    end
+    local debris = game.Workspace:FindFirstChild("Debris")
+    local traps = debris and debris:FindFirstChild("Traps")
+    local trapModel = traps and traps:FindFirstChild("RakeTrapModel")
+    local part = trapModel and partOf(trapModel)
+    if part then
+        list[1] = { part = part }
+    end
+    return list
+end
+
+local function collectLocations()
+    local list = {}
     for _, loc in ipairs(LOCATIONS) do
         if settings[loc.key] then
             local inst = resolvePath(loc.path)
             local part = inst and partOf(inst)
             if part then
-                local color = getColor(loc.colorKey, Color3.fromRGB(110, 165, 255))
-                local label = addText(loc.label, color, 12, true, true)
-                if label then
-                    locationData[#locationData + 1] = {
-                        label = label,
-                        part = part,
-                    }
-                end
+                list[#list + 1] = { part = part, loc = loc }
             end
+        end
+    end
+    return list
+end
+
+-- ---------------- rebuild-on-change ----------------
+-- Same mechanism as the old working script: count the targets and rebuild a
+-- category only when that count changes (or one of its tracked parts is gone).
+-- There are no instance-keyed tables here anymore. Comparing Instance
+-- userdata as table keys is exactly the kind of thing that goes through the
+-- executor bridge and can stall the whole script.
+local function entryBroken(e)
+    local part = e.part
+    return part == nil or part.Parent == nil
+end
+
+local function listBroken(list)
+    for i = 1, #list do
+        if entryBroken(list[i]) then
+            return true
+        end
+    end
+    return false
+end
+
+local function rebuildList(list, targets, addFn)
+    clearList(list)
+    for i = 1, #targets do
+        local e = addFn(targets[i])
+        if e then
+            list[#list + 1] = e
         end
     end
 end
 
 local function updateESP()
     clearESP()
-    if not anyESP() then
-        return
-    end
-    updateMonsterESP()
-    updateFlareESP()
-    updateCrateESP()
-    updateScrapESP()
-    updateTrapESP()
-    updateLocationESP()
+    rebuildList(monsterData, collectMonster(), addMonsterEntry)
+    rebuildList(flareData, collectFlare(), addFlareEntry)
+    rebuildList(crateData, collectCrates(), addCrateEntry)
+    rebuildList(scrapData, collectScrap(), addScrapEntry)
+    rebuildList(trapData, collectTraps(), addTrapEntry)
+    rebuildList(locationData, collectLocations(), addLocationEntry)
+end
+-- Pre-built strings avoid allocating a new "12m" every refresh.
+local DIST_TEXT = {}
+for i = 0, 400 do
+    DIST_TEXT[i] = i .. "m"
 end
 
-local function hideObject(obj)
-    if obj then
-        pcall(function()
-            obj.Visible = false
-        end)
+-- A NaN or absurd coordinate would be passed straight into the external's
+-- renderer, which can lock it up. Reject anything that is not a sane world
+-- position before WorldToScreen / Drawing.Position ever see it.
+-- part.Position can return nil for an instance that is being destroyed at
+-- that exact moment (seen as "attempt to index nil with 'X'"). A NaN Vector3
+-- is a safe stand-in: sanePos rejects it, so the entry is simply hidden.
+local NO_POS = Vector3.new(0 / 0, 0 / 0, 0 / 0)
+
+local function sanePos(pos)
+    if not pos then
+        return false
     end
+    local x, y, z = pos.X, pos.Y, pos.Z
+    if x ~= x or y ~= y or z ~= z then
+        return false
+    end
+    if math.abs(x) > 1000000 or math.abs(y) > 1000000 or math.abs(z) > 1000000 then
+        return false
+    end
+    return true
 end
 
--- Text is the most expensive Drawing property to set, so only touch it
--- when the value actually changes and throttle distance readouts.
-local function setTextIfChanged(label, text)
-    if label and label.Text ~= text then
-        label.Text = text
+-- ------------------------------------------------------------
+-- Projection is done in pure Lua now. Calling WorldToScreen from the
+-- external bridge froze the whole overlay after ~13 minutes of steady use
+-- (proved by an isolated test: 270k calls, then dead). The camera is read
+-- once per ESP update, then every object is projected with plain math.
+-- ------------------------------------------------------------
+local camX, camY, camZ = 0, 0, 0
+local lookX, lookY, lookZ = 0, 0, -1
+local rightX, rightY, rightZ = 1, 0, 0
+local upX, upY, upZ = 0, 1, 0
+local viewX, viewY = 1920, 1080
+local tanHalf = 0.5
+local tanAspect = 0.8
+local fovDeg = 70
+
+local function refreshCamera()
+    local cf = camera.CFrame
+    local pos = cf.Position
+    camX, camY, camZ = pos.X, pos.Y, pos.Z
+    local look = cf.LookVector
+    lookX, lookY, lookZ = look.X, look.Y, look.Z
+    local right = cf.RightVector
+    rightX, rightY, rightZ = right.X, right.Y, right.Z
+    local up = cf.UpVector
+    upX, upY, upZ = up.X, up.Y, up.Z
+    local vp = camera.ViewportSize
+    viewX, viewY = vp.X, vp.Y
+    local fov = camera.FieldOfView
+    if type(fov) == "number" and fov > 1 and fov < 179 then
+        fovDeg = fov
     end
+    tanHalf = math.tan(math.rad(fovDeg) / 2)
+    tanAspect = tanHalf * (viewX / viewY)
+end
+
+local function projectPoint(px, py, pz)
+    local dx, dy, dz = px - camX, py - camY, pz - camZ
+    local zc = dx * lookX + dy * lookY + dz * lookZ
+    if zc <= 0.15 then
+        return nil, nil, false
+    end
+    local invZ = 1 / zc
+    local xc = dx * rightX + dy * rightY + dz * rightZ
+    local yc = dx * upX + dy * upY + dz * upZ
+    return viewX * 0.5 + (xc * invZ / tanAspect) * viewX * 0.5,
+           viewY * 0.5 - (yc * invZ / tanHalf) * viewY * 0.5,
+           true
+end
+
+local function screenNow(pos)
+    if not sanePos(pos) then
+        return nil, nil, false
+    end
+    return projectPoint(pos.X, pos.Y, pos.Z)
 end
 
 local lastDistAt = 0
 
+-- Plain scalar math: subtracting two Vector3s for a distance allocated a new
+-- userdata for every entity every frame. That constant churn was piling garbage
+-- into the external over a long session.
+local function dist3(ax, ay, az, bx, by, bz)
+    local dx, dy, dz = ax - bx, ay - by, az - bz
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+-- Exactly like the old working script: write every frame. Delta skipping was
+-- making the ESP visibly step/pause, so it is gone.
+local function putPos(obj, c, i, x, y)
+    if obj then
+        obj.Position = Vector2.new(x, y)
+    end
+end
+
+local function putSize(obj, c, i, w, h)
+    if obj then
+        obj.Size = Vector2.new(w, h)
+    end
+end
+
+local function putVis(obj, c, i, visible)
+    if obj then
+        obj.Visible = visible
+    end
+end
+
+local lastPosAt = 0
+
 local function updatePositions(now)
     now = now or tick()
-    local updateDist = (now - lastDistAt) >= 0.15
+    -- The overlay can call this at 1000+ Hz. ESP updates at 120 Hz: smooth to
+    -- the eye and still ~10x less bridge traffic than per-frame updates.
+    -- (WorldToScreen was removed entirely; projection is pure Lua.)
+    if now - lastPosAt < 1 / 120 then
+        return
+    end
+    lastPosAt = now
+    local updateDist = (now - lastDistAt) >= 0.2
     if updateDist then
         lastDistAt = now
     end
@@ -930,341 +1073,441 @@ local function updatePositions(now)
     if not camera then
         return
     end
-    local camPos = camera.Position
+    refreshCamera()
     local char = player and player.Character
     local playerPart = char and char:FindFirstChild("HumanoidRootPart")
-    local playerPos = playerPart and playerPart.Position or nil
+    local playerPos = playerPart and playerPart.Position
+    local playerX, playerY, playerZ
+    if playerPos then
+        playerX, playerY, playerZ = playerPos.X, playerPos.Y, playerPos.Z
+    end
 
     for _, data in ipairs(monsterData) do
         local part = data.part
+        local box, label, hpLabel, distLabel = data.box, data.label, data.hpLabel, data.distLabel
+        local c = data.c
         if part and part.Parent then
-            local pos = part.Position
-            local screenPos, onScreen = WorldToScreen(pos)
-            if onScreen and screenPos then
-                local distance = (camPos - pos).Magnitude
-                local size = math.clamp(1500 / distance, 20, 120)
-                local hasBox = data.box ~= nil
-                local topY = screenPos.Y - (hasBox and size / 2 or 0)
-                local labelY = topY - 6
+            local pos = part.Position or NO_POS
+            local px, py, pz = pos.X, pos.Y, pos.Z
+            local sx, sy, onScreen = screenNow(pos)
+            if onScreen and sx then
+                local size = math.clamp(1500 / math.max(dist3(camX, camY, camZ, px, py, pz), 1), 20, 120)
+                local hasBox = box ~= nil
+                local labelY = sy - (hasBox and size / 2 or 0) - 6
                 local hpY, distY
                 if hasBox then
-                    hpY = screenPos.Y + size / 2 + 8
-                    distY = screenPos.Y + size / 2 + 24
+                    hpY = sy + size / 2 + 8
+                    distY = sy + size / 2 + 24
                 else
                     hpY = labelY + 16
                     distY = hpY + 14
                 end
-                if data.box then
-                    data.box.Position = Vector2.new(screenPos.X - size / 2, screenPos.Y - size / 2)
-                    data.box.Size = Vector2.new(size, size)
-                    data.box.Visible = true
-                end
-                if data.label then
-                    data.label.Position = Vector2.new(screenPos.X, labelY)
-                    data.label.Visible = true
-                end
-                if data.hpLabel then
-                    setTextIfChanged(data.hpLabel, "HP: " .. tostring(math.floor(data.humanoid.Health)))
-                    data.hpLabel.Position = Vector2.new(screenPos.X, hpY)
-                    data.hpLabel.Visible = true
-                end
-                if data.distLabel then
-                    if playerPos then
-                        if updateDist then
-                            setTextIfChanged(data.distLabel, string.format("%.1f", (playerPos - pos).Magnitude) .. "m")
+                putPos(box, c, 1, sx - size / 2, sy - size / 2)
+                putSize(box, c, 3, size, size)
+                putVis(box, c, 5, true)
+                putPos(label, c, 6, sx, labelY)
+                putVis(label, c, 8, true)
+                if hpLabel then
+                    local humanoid = data.humanoid
+                    if humanoid then
+                        local hp = math.floor(humanoid.Health)
+                        if data.hpVal ~= hp then
+                            data.hpVal = hp
+                            hpLabel.Text = "HP: " .. tostring(hp)
                         end
-                        data.distLabel.Position = Vector2.new(screenPos.X, distY)
-                        data.distLabel.Visible = true
+                        putPos(hpLabel, c, 9, sx, hpY)
+                        putVis(hpLabel, c, 11, true)
                     else
-                        data.distLabel.Visible = false
+                        putVis(hpLabel, c, 11, false)
+                    end
+                end
+                if distLabel then
+                    if playerPos then
+                        if updateDist or not data.distInt then
+                            local distInt = math.floor(dist3(playerX, playerY, playerZ, px, py, pz) + 0.5)
+                            if data.distInt ~= distInt then
+                                data.distInt = distInt
+                                distLabel.Text = DIST_TEXT[distInt] or (tostring(distInt) .. "m")
+                            end
+                        end
+                        putPos(distLabel, c, 12, sx, distY)
+                        putVis(distLabel, c, 14, true)
+                    else
+                        putVis(distLabel, c, 14, false)
                     end
                 end
             else
-                hideObject(data.box)
-                hideObject(data.label)
-                hideObject(data.hpLabel)
-                hideObject(data.distLabel)
+                putVis(box, c, 5, false)
+                putVis(label, c, 8, false)
+                putVis(hpLabel, c, 11, false)
+                putVis(distLabel, c, 14, false)
             end
         else
-            hideObject(data.box)
-            hideObject(data.label)
-            hideObject(data.hpLabel)
-            hideObject(data.distLabel)
+            putVis(box, c, 5, false)
+            putVis(label, c, 8, false)
+            putVis(hpLabel, c, 11, false)
+            putVis(distLabel, c, 14, false)
         end
     end
 
     for _, data in ipairs(flareData) do
         local part = data.part
+        local box, label, distLabel = data.box, data.label, data.distLabel
+        local c = data.c
         if part and part.Parent then
-            local pos = part.Position
-            local screenPos, onScreen = WorldToScreen(pos)
-            if onScreen and screenPos then
-                local size = math.clamp(700 / (camPos - pos).Magnitude, 10, 46)
-                local hasBox = data.box ~= nil
-                local labelY = screenPos.Y - (hasBox and size / 2 or 0) - 12
-                local distY = hasBox and (screenPos.Y + size / 2 + 10) or (labelY + 14)
-                if data.box then
-                    data.box.Position = Vector2.new(screenPos.X - size / 2, screenPos.Y - size / 2)
-                    data.box.Size = Vector2.new(size, size)
-                    data.box.Visible = true
+            local pos = part.Position or NO_POS
+            local px, py, pz = pos.X, pos.Y, pos.Z
+            local sx, sy, onScreen = screenNow(pos)
+            if onScreen and sx then
+                local size = math.clamp(700 / math.max(dist3(camX, camY, camZ, px, py, pz), 1), 10, 46)
+                local hasBox = box ~= nil
+                local labelY = sy - (hasBox and size / 2 or 0) - 12
+                local distY
+                if hasBox then
+                    distY = sy + size / 2 + 10
+                else
+                    distY = labelY + 14
                 end
-                if data.label then
-                    data.label.Position = Vector2.new(screenPos.X, labelY)
-                    data.label.Visible = true
-                end
-                if data.distLabel then
+                putPos(box, c, 1, sx - size / 2, sy - size / 2)
+                putSize(box, c, 3, size, size)
+                putVis(box, c, 5, true)
+                putPos(label, c, 6, sx, labelY)
+                putVis(label, c, 8, true)
+                if distLabel then
                     if playerPos then
-                        if updateDist then
-                            setTextIfChanged(data.distLabel, string.format("%.1f", (playerPos - pos).Magnitude) .. "m")
+                        if updateDist or not data.distInt then
+                            local distInt = math.floor(dist3(playerX, playerY, playerZ, px, py, pz) + 0.5)
+                            if data.distInt ~= distInt then
+                                data.distInt = distInt
+                                distLabel.Text = DIST_TEXT[distInt] or (tostring(distInt) .. "m")
+                            end
                         end
-                        data.distLabel.Position = Vector2.new(screenPos.X, distY)
-                        data.distLabel.Visible = true
+                        putPos(distLabel, c, 12, sx, distY)
+                        putVis(distLabel, c, 14, true)
                     else
-                        data.distLabel.Visible = false
+                        putVis(distLabel, c, 14, false)
                     end
                 end
             else
-                hideObject(data.box)
-                hideObject(data.label)
-                hideObject(data.distLabel)
+                putVis(box, c, 5, false)
+                putVis(label, c, 8, false)
+                putVis(distLabel, c, 14, false)
             end
         else
-            hideObject(data.box)
-            hideObject(data.label)
-            hideObject(data.distLabel)
+            putVis(box, c, 5, false)
+            putVis(label, c, 8, false)
+            putVis(distLabel, c, 14, false)
         end
     end
 
     for _, data in ipairs(crateData) do
         local part = data.part
+        local box, label, itemsLabel, distLabel = data.box, data.label, data.itemsLabel, data.distLabel
+        local c = data.c
         if part and part.Parent then
-            local pos = part.Position
-            local screenPos, onScreen = WorldToScreen(pos)
-            if onScreen and screenPos then
-                local distance = (camPos - pos).Magnitude
-                local size = math.clamp(1500 / distance, 15, 80)
-                local hasBox = data.box ~= nil
-                local labelY = screenPos.Y - (hasBox and size / 2 or 0) - 18
-                local itemsY = hasBox and (screenPos.Y + size / 2 + 8) or (labelY + 16)
-                local distY = hasBox and (screenPos.Y + size / 2 + 24) or (itemsY + 14)
-                if data.box then
-                    data.box.Position = Vector2.new(screenPos.X - size / 2, screenPos.Y - size / 2)
-                    data.box.Size = Vector2.new(size, size)
-                    data.box.Visible = true
+            local pos = part.Position or NO_POS
+            local px, py, pz = pos.X, pos.Y, pos.Z
+            local sx, sy, onScreen = screenNow(pos)
+            if onScreen and sx then
+                local size = math.clamp(1500 / math.max(dist3(camX, camY, camZ, px, py, pz), 1), 15, 80)
+                local hasBox = box ~= nil
+                local labelY = sy - (hasBox and size / 2 or 0) - 18
+                local itemsY, distY
+                if hasBox then
+                    itemsY = sy + size / 2 + 8
+                    distY = sy + size / 2 + 24
+                else
+                    itemsY = labelY + 16
+                    distY = itemsY + 14
                 end
-                if data.label then
-                    data.label.Position = Vector2.new(screenPos.X, labelY)
-                    data.label.Visible = true
-                end
-                if data.itemsLabel then
-                    if data.itemsLabel.Text ~= "" then
-                        data.itemsLabel.Position = Vector2.new(screenPos.X, itemsY)
-                        data.itemsLabel.Visible = true
+                putPos(box, c, 1, sx - size / 2, sy - size / 2)
+                putSize(box, c, 3, size, size)
+                putVis(box, c, 5, true)
+                putPos(label, c, 6, sx, labelY)
+                putVis(label, c, 8, true)
+                if itemsLabel then
+                    if itemsLabel.Text ~= "" then
+                        putPos(itemsLabel, c, 15, sx, itemsY)
+                        putVis(itemsLabel, c, 17, true)
                     else
-                        data.itemsLabel.Visible = false
+                        putVis(itemsLabel, c, 17, false)
                     end
                 end
-                if data.distLabel then
+                if distLabel then
                     if playerPos then
-                        if updateDist then
-                            setTextIfChanged(data.distLabel, string.format("%.1f", (playerPos - pos).Magnitude) .. "m")
+                        if updateDist or not data.distInt then
+                            local distInt = math.floor(dist3(playerX, playerY, playerZ, px, py, pz) + 0.5)
+                            if data.distInt ~= distInt then
+                                data.distInt = distInt
+                                distLabel.Text = DIST_TEXT[distInt] or (tostring(distInt) .. "m")
+                            end
                         end
-                        data.distLabel.Position = Vector2.new(screenPos.X, distY)
-                        data.distLabel.Visible = true
+                        putPos(distLabel, c, 12, sx, distY)
+                        putVis(distLabel, c, 14, true)
                     else
-                        data.distLabel.Visible = false
+                        putVis(distLabel, c, 14, false)
                     end
                 end
             else
-                hideObject(data.box)
-                hideObject(data.label)
-                hideObject(data.itemsLabel)
-                hideObject(data.distLabel)
+                putVis(box, c, 5, false)
+                putVis(label, c, 8, false)
+                putVis(itemsLabel, c, 17, false)
+                putVis(distLabel, c, 14, false)
             end
         else
-            hideObject(data.box)
-            hideObject(data.label)
-            hideObject(data.itemsLabel)
-            hideObject(data.distLabel)
+            putVis(box, c, 5, false)
+            putVis(label, c, 8, false)
+            putVis(itemsLabel, c, 17, false)
+            putVis(distLabel, c, 14, false)
         end
     end
 
     for _, data in ipairs(scrapData) do
         local part = data.part
+        local label, distLabel = data.label, data.distLabel
+        local c = data.c
         if part and part.Parent then
-            local pos = part.Position
-            local screenPos, onScreen = WorldToScreen(pos)
-            if onScreen and screenPos then
-                if data.label then
-                    data.label.Position = Vector2.new(screenPos.X, screenPos.Y + 15)
-                    data.label.Visible = true
-                end
-                if data.distLabel then
+            local pos = part.Position or NO_POS
+            local px, py, pz = pos.X, pos.Y, pos.Z
+            local sx, sy, onScreen = screenNow(pos)
+            if onScreen and sx then
+                putPos(label, c, 6, sx, sy + 15)
+                putVis(label, c, 8, true)
+                if distLabel then
                     if playerPos then
-                        if updateDist then
-                            setTextIfChanged(data.distLabel, string.format("%.1f", (playerPos - pos).Magnitude) .. "m")
+                        if updateDist or not data.distInt then
+                            local distInt = math.floor(dist3(playerX, playerY, playerZ, px, py, pz) + 0.5)
+                            if data.distInt ~= distInt then
+                                data.distInt = distInt
+                                distLabel.Text = DIST_TEXT[distInt] or (tostring(distInt) .. "m")
+                            end
                         end
-                        data.distLabel.Position = Vector2.new(screenPos.X, screenPos.Y + 30)
-                        data.distLabel.Visible = true
+                        putPos(distLabel, c, 12, sx, sy + 30)
+                        putVis(distLabel, c, 14, true)
                     else
-                        data.distLabel.Visible = false
+                        putVis(distLabel, c, 14, false)
                     end
                 end
             else
-                hideObject(data.label)
-                hideObject(data.distLabel)
+                putVis(label, c, 8, false)
+                putVis(distLabel, c, 14, false)
             end
         else
-            hideObject(data.label)
-            hideObject(data.distLabel)
+            putVis(label, c, 8, false)
+            putVis(distLabel, c, 14, false)
         end
     end
 
     for _, data in ipairs(trapData) do
         local part = data.part
+        local box, label, distLabel = data.box, data.label, data.distLabel
+        local c = data.c
         if part and part.Parent then
-            local pos = part.Position
-            local screenPos, onScreen = WorldToScreen(pos)
-            if onScreen and screenPos then
-                local size = math.clamp(800 / (camPos - pos).Magnitude, 16, 50)
-                local hasBox = data.box ~= nil
-                local labelY = screenPos.Y - (hasBox and size / 2 or 0) - 14
-                local distY = hasBox and (screenPos.Y + size / 2 + 10) or (labelY + 14)
-                if data.box then
-                    data.box.Position = Vector2.new(screenPos.X - size / 2, screenPos.Y - size / 2)
-                    data.box.Size = Vector2.new(size, size)
-                    data.box.Visible = true
+            local pos = part.Position or NO_POS
+            local px, py, pz = pos.X, pos.Y, pos.Z
+            local sx, sy, onScreen = screenNow(pos)
+            if onScreen and sx then
+                local size = math.clamp(800 / math.max(dist3(camX, camY, camZ, px, py, pz), 1), 16, 50)
+                local hasBox = box ~= nil
+                local labelY = sy - (hasBox and size / 2 or 0) - 14
+                local distY
+                if hasBox then
+                    distY = sy + size / 2 + 10
+                else
+                    distY = labelY + 14
                 end
-                if data.label then
-                    data.label.Position = Vector2.new(screenPos.X, labelY)
-                    data.label.Visible = true
-                end
-                if data.distLabel then
+                putPos(box, c, 1, sx - size / 2, sy - size / 2)
+                putSize(box, c, 3, size, size)
+                putVis(box, c, 5, true)
+                putPos(label, c, 6, sx, labelY)
+                putVis(label, c, 8, true)
+                if distLabel then
                     if playerPos then
-                        if updateDist then
-                            setTextIfChanged(data.distLabel, string.format("%.1f", (playerPos - pos).Magnitude) .. "m")
+                        if updateDist or not data.distInt then
+                            local distInt = math.floor(dist3(playerX, playerY, playerZ, px, py, pz) + 0.5)
+                            if data.distInt ~= distInt then
+                                data.distInt = distInt
+                                distLabel.Text = DIST_TEXT[distInt] or (tostring(distInt) .. "m")
+                            end
                         end
-                        data.distLabel.Position = Vector2.new(screenPos.X, distY)
-                        data.distLabel.Visible = true
+                        putPos(distLabel, c, 12, sx, distY)
+                        putVis(distLabel, c, 14, true)
                     else
-                        data.distLabel.Visible = false
+                        putVis(distLabel, c, 14, false)
                     end
                 end
             else
-                hideObject(data.box)
-                hideObject(data.label)
-                hideObject(data.distLabel)
+                putVis(box, c, 5, false)
+                putVis(label, c, 8, false)
+                putVis(distLabel, c, 14, false)
             end
         else
-            hideObject(data.box)
-            hideObject(data.label)
-            hideObject(data.distLabel)
+            putVis(box, c, 5, false)
+            putVis(label, c, 8, false)
+            putVis(distLabel, c, 14, false)
         end
     end
 
     for _, data in ipairs(locationData) do
         local part = data.part
+        local label = data.label
+        local c = data.c
         if part and part.Parent then
-            local pos = part.Position
-            local screenPos, onScreen = WorldToScreen(pos)
-            if onScreen and screenPos then
-                if data.label then
-                    data.label.Position = Vector2.new(screenPos.X, screenPos.Y)
-                    data.label.Visible = true
-                end
+            local pos = part.Position or NO_POS
+            local px, py, pz = pos.X, pos.Y, pos.Z
+            local sx, sy, onScreen = screenNow(pos)
+            if onScreen and sx then
+                putPos(label, c, 6, sx, sy)
+                putVis(label, c, 8, true)
             else
-                hideObject(data.label)
+                putVis(label, c, 8, false)
             end
         else
-            hideObject(data.label)
+            putVis(label, c, 8, false)
         end
     end
 end
 
 local lastScanAt = 0
-local lastWorldKey = ""
+local scanInterval = 0.5
+-- Cheap counters: names only, exactly like the per-frame checks the old
+-- script did. No part resolving and no recursive searches in here, so a scan
+-- costs a handful of bridge reads no matter how big the world is.
+local function countCrates()
+    local debris = game.Workspace:FindFirstChild("Debris")
+    local supplyCrates = debris and debris:FindFirstChild("SupplyCrates")
+    if not supplyCrates then
+        return 0
+    end
+    local n = 0
+    for _, crate in ipairs(supplyCrates:GetChildren()) do
+        if crate.Name == "Box" then
+            n = n + 1
+            if n >= MAX_CRATES then
+                break
+            end
+        end
+    end
+    return n
+end
+
+local function countScrap()
+    local filter = game.Workspace:FindFirstChild("Filter")
+    local scrapSpawns = filter and filter:FindFirstChild("ScrapSpawns")
+    if not scrapSpawns then
+        return 0
+    end
+    local n = 0
+    for _, child in ipairs(scrapSpawns:GetChildren()) do
+        if string.find(child.Name, "ItemSpawn", 1, true) then
+            for _, item in ipairs(child:GetChildren()) do
+                if string.find(item.Name, "Scrap", 1, true) then
+                    n = n + 1
+                    if n >= MAX_SCRAP then
+                        return n
+                    end
+                end
+            end
+        end
+    end
+    return n
+end
+
+local function locationSig()
+    local sig = 0
+    for i = 1, #LOCATIONS do
+        local loc = LOCATIONS[i]
+        if settings[loc.key] and resolvePath(loc.path) then
+            sig = sig + 2 ^ (i - 1)
+        end
+    end
+    return sig
+end
+
+local lastCrateCount = -1
+local lastScrapCount = -1
+local lastLocationSig = -1
+local lastFlareOn = nil
+local lastTrapOn = nil
+local lastRakeOn = nil
 
 local function scanWorld(now)
     if not anyESP() then
         return
     end
-    if now - lastScanAt < 0.25 then
+    if now - lastScanAt < scanInterval then
         return
     end
     lastScanAt = now
 
-    local rake = game.Workspace:FindFirstChild("Rake")
-    local flare = game.Workspace:FindFirstChild("FlareGunPickUp")
-    local debris = game.Workspace:FindFirstChild("Debris")
-    local supplyCrates = debris and debris:FindFirstChild("SupplyCrates")
-    local filter = game.Workspace:FindFirstChild("Filter")
-    local scrapSpawns = filter and filter:FindFirstChild("ScrapSpawns")
-    local traps = debris and debris:FindFirstChild("Traps")
-    local trapModel = traps and traps:FindFirstChild("RakeTrapModel")
-
-    local rakeRoot = rake and rake:FindFirstChild("HumanoidRootPart")
-
-    local crateCount = 0
-    local crateFirst = 0
-    local crateItems = 0
-    if supplyCrates then
-        for _, crate in ipairs(supplyCrates:GetChildren()) do
-            if crateCount >= MAX_CRATES then
-                break
-            end
-            if crate:IsA("Model") and crate.Name == "Box" then
-                crateCount = crateCount + 1
-                if crateFirst == 0 then
-                    crateFirst = addressOf(crate)
-                end
-                local itemsFolder = crate:FindFirstChild("Items_Folder")
-                if itemsFolder then
-                    crateItems = crateItems + #itemsFolder:GetChildren()
-                end
-            end
+    if settings.rake then
+        local on = game.Workspace:FindFirstChild("Rake") ~= nil
+        if on ~= lastRakeOn or listBroken(monsterData) then
+            lastRakeOn = on
+            rebuildList(monsterData, collectMonster(), addMonsterEntry)
         end
+    elseif #monsterData > 0 then
+        clearList(monsterData)
+        lastRakeOn = nil
     end
 
-    local scrapCount = 0
-    if scrapSpawns then
-        for _, child in ipairs(scrapSpawns:GetChildren()) do
-            if scrapCount >= MAX_SCRAP then
-                break
-            end
-            if string.find(child.Name, "ItemSpawn", 1, true) then
-                for _, item in ipairs(child:GetChildren()) do
-                    if scrapCount >= MAX_SCRAP then
-                        break
-                    end
-                    if string.find(item.Name, "Scrap", 1, true) then
-                        scrapCount = scrapCount + 1
-                    end
-                end
-            end
+    if settings.flare then
+        local on = game.Workspace:FindFirstChild("FlareGunPickUp") ~= nil
+        if on ~= lastFlareOn or listBroken(flareData) then
+            lastFlareOn = on
+            rebuildList(flareData, collectFlare(), addFlareEntry)
         end
+    elseif #flareData > 0 then
+        clearList(flareData)
+        lastFlareOn = nil
     end
 
-    local keyParts = {
-        tostring(addressOf(rake)),
-        tostring(rakeRoot and 1 or 0),
-        tostring(addressOf(flare)),
-        tostring(crateCount),
-        tostring(crateFirst),
-        tostring(crateItems),
-        tostring(scrapCount),
-        tostring(addressOf(trapModel)),
-    }
-    for _, loc in ipairs(LOCATIONS) do
-        keyParts[#keyParts + 1] = tostring(addressOf(resolvePath(loc.path)))
+    if settings.traps then
+        local debris = game.Workspace:FindFirstChild("Debris")
+        local traps = debris and debris:FindFirstChild("Traps")
+        local on = traps ~= nil and traps:FindFirstChild("RakeTrapModel") ~= nil
+        if on ~= lastTrapOn or listBroken(trapData) then
+            lastTrapOn = on
+            rebuildList(trapData, collectTraps(), addTrapEntry)
+        end
+    elseif #trapData > 0 then
+        clearList(trapData)
+        lastTrapOn = nil
     end
-    local key = table.concat(keyParts, ":")
 
-    if key ~= lastWorldKey then
-        lastWorldKey = key
-        updateESP()
+    if anyLocation() then
+        local sig = locationSig()
+        if sig ~= lastLocationSig or listBroken(locationData) then
+            lastLocationSig = sig
+            rebuildList(locationData, collectLocations(), addLocationEntry)
+        end
+    elseif #locationData > 0 then
+        clearList(locationData)
+        lastLocationSig = -1
+    end
+
+    if settings.crates then
+        local n = countCrates()
+        if n ~= lastCrateCount or listBroken(crateData) then
+            lastCrateCount = n
+            rebuildList(crateData, collectCrates(), addCrateEntry)
+        end
+    elseif #crateData > 0 then
+        clearList(crateData)
+        lastCrateCount = -1
+    end
+
+    if settings.scrap then
+        local n = countScrap()
+        if n ~= lastScrapCount or listBroken(scrapData) then
+            lastScrapCount = n
+            rebuildList(scrapData, collectScrap(), addScrapEntry)
+        end
+    elseif #scrapData > 0 then
+        clearList(scrapData)
+        lastScrapCount = -1
     end
 end
-
 -- ============================================================
 -- Menu data
 -- ============================================================
@@ -1417,6 +1660,8 @@ local UI = {
     texts = {},
     usedS = 0,
     usedT = 0,
+    prevS = 0,
+    prevT = 0,
     hitboxes = {},
     hoverId = nil,
     expanded = nil,
@@ -1429,20 +1674,84 @@ local UI = {
     pickerRect = nil,
 }
 
+local function destroyUI()
+    for i = 1, #UI.squares do
+        local obj = UI.squares[i]
+        if obj then
+            obj:Remove()
+        end
+    end
+    for i = 1, #UI.texts do
+        local obj = UI.texts[i]
+        if obj then
+            obj:Remove()
+        end
+    end
+    UI.squares = {}
+    UI.texts = {}
+    UI.usedS = 0
+    UI.usedT = 0
+    UI.prevS = 0
+    UI.prevT = 0
+    UI.hitboxes = {}
+    UI.hoverId = nil
+    UI.pickerRect = nil
+end
+
+-- Menu drawings live for the whole session and are only hidden/shown. Creating
+-- and destroying hundreds of Drawing objects every time the menu opens was
+-- piling work up inside the external, which is what made it slower over time.
+-- Each property is also only written when it actually changed (gui.lua does
+-- the same): moving the mouse over the menu no longer rewrites every object.
+local UICache = setmetatable({}, { __mode = "k" })
+
+local function uiCacheEntry(obj)
+    local c = UICache[obj]
+    if not c then
+        c = {}
+        UICache[obj] = c
+    end
+    return c
+end
+
+local function uiSet(obj, field, value)
+    local c = uiCacheEntry(obj)
+    if c[field] ~= value then
+        c[field] = value
+        obj[field] = value
+    end
+end
+
+local function uiSetPos(obj, x, y)
+    local c = uiCacheEntry(obj)
+    if c.px ~= x or c.py ~= y then
+        c.px, c.py = x, y
+        obj.Position = Vector2.new(x, y)
+    end
+end
+
+local function uiSetSize(obj, w, h)
+    local c = uiCacheEntry(obj)
+    if c.pw ~= w or c.ph ~= h then
+        c.pw, c.ph = w, h
+        obj.Size = Vector2.new(w, h)
+    end
+end
+
 local function uiSquare(color, z, filled, thickness)
     UI.usedS = UI.usedS + 1
     local obj = UI.squares[UI.usedS]
     if not obj then
-        obj = createDrawing("Square")
+        obj = createTransientDrawing("Square")
         UI.squares[UI.usedS] = obj
     end
     if obj then
-        obj.Color = color
-        obj.Filled = filled ~= false
-        obj.Thickness = thickness or 1
-        obj.Outline = false
-        obj.ZIndex = z or 10
-        obj.Visible = true
+        uiSet(obj, "Color", color)
+        uiSet(obj, "Filled", filled ~= false)
+        uiSet(obj, "Thickness", thickness or 1)
+        uiSet(obj, "Outline", false)
+        uiSet(obj, "ZIndex", z or 10)
+        uiSet(obj, "Visible", true)
     end
     return obj
 end
@@ -1451,45 +1760,79 @@ local function uiText(text, color, size, bold, center, z)
     UI.usedT = UI.usedT + 1
     local obj = UI.texts[UI.usedT]
     if not obj then
-        obj = createDrawing("Text")
+        obj = createTransientDrawing("Text")
         UI.texts[UI.usedT] = obj
     end
     if obj then
-        obj.Text = text or ""
-        obj.Color = color
-        obj.Outline = false
-        obj.Font = bold and Drawing.Fonts.SystemBold or Drawing.Fonts.System
-        obj.Size = size or 12
-        obj.Center = center and true or false
-        obj.ZIndex = z or 30
-        obj.Visible = true
+        uiSet(obj, "Text", text or "")
+        uiSet(obj, "Color", color)
+        uiSet(obj, "Outline", false)
+        uiSet(obj, "Font", bold and Drawing.Fonts.SystemBold or Drawing.Fonts.System)
+        uiSet(obj, "Size", size or 12)
+        uiSet(obj, "Center", center and true or false)
+        uiSet(obj, "ZIndex", z or 30)
+        uiSet(obj, "Visible", true)
     end
     return obj
 end
 
 local function beginUI()
-    for i = 1, UI.usedS do
-        local obj = UI.squares[i]
-        if obj then
-            obj.Visible = false
-        end
-    end
-    for i = 1, UI.usedT do
-        local obj = UI.texts[i]
-        if obj then
-            obj.Visible = false
-        end
-    end
+    UI.prevS = UI.usedS
+    UI.prevT = UI.usedT
     UI.usedS = 0
     UI.usedT = 0
     UI.hitboxes = {}
 end
 
+-- Objects from the previous layout that the new one did not reuse are simply
+-- hidden at the end. No hide-everything pass on each redraw.
+local function finishUI()
+    for i = UI.usedS + 1, UI.prevS do
+        local obj = UI.squares[i]
+        if obj then
+            uiSet(obj, "Visible", false)
+        end
+    end
+    for i = UI.usedT + 1, UI.prevT do
+        local obj = UI.texts[i]
+        if obj then
+            uiSet(obj, "Visible", false)
+        end
+    end
+    UI.prevS = UI.usedS
+    UI.prevT = UI.usedT
+end
+
+-- Closing the menu only hides the drawings. They stay allocated and are reused
+-- on the next open, exactly like the pooled menu in gui.lua.
+local function hideUI()
+    for i = 1, #UI.squares do
+        local obj = UI.squares[i]
+        if obj then
+            uiSet(obj, "Visible", false)
+        end
+    end
+    for i = 1, #UI.texts do
+        local obj = UI.texts[i]
+        if obj then
+            uiSet(obj, "Visible", false)
+        end
+    end
+    UI.usedS = 0
+    UI.usedT = 0
+    UI.prevS = 0
+    UI.prevT = 0
+    UI.hitboxes = {}
+    UI.hoverId = nil
+    UI.picker = nil
+    UI.pickerDrag = nil
+end
+
 local function uiRect(color, x, y, w, h, z, filled, thickness)
     local obj = uiSquare(color, z, filled, thickness)
     if obj then
-        obj.Position = Vector2.new(x, y)
-        obj.Size = Vector2.new(w, h)
+        uiSetPos(obj, x, y)
+        uiSetSize(obj, w, h)
     end
     return obj
 end
@@ -1497,7 +1840,7 @@ end
 local function uiLabel(text, color, size, bold, x, y, center, z)
     local obj = uiText(text, color, size, bold, center, z)
     if obj then
-        obj.Position = Vector2.new(x, y)
+        uiSetPos(obj, x, y)
     end
     return obj
 end
@@ -1578,7 +1921,8 @@ local function applyPickerMouse(mx)
     local value = math.floor(ratio * 255 + 0.5)
     UI.picker[UI.pickerDrag] = value
     settings[UI.picker.key] = colorToStr(pickerColor())
-    saveSettings()
+    -- No file write here: this runs on every mouse move. Settings are saved
+    -- once the drag ends.
     layoutMenu()
 end
 
@@ -1586,8 +1930,7 @@ local function startCapture()
     UI.capturing = true
     UI.captureIgnore = {}
     for _, vk in ipairs(CAPTURE_KEYS) do
-        local ok, pressed = pcall(iskeypressed, vk)
-        if ok and pressed then
+        if iskeypressed(vk) then
             UI.captureIgnore[vk] = true
         end
     end
@@ -1597,8 +1940,8 @@ end
 
 local function pollCapture()
     for _, vk in ipairs(CAPTURE_KEYS) do
-        local ok, pressed = pcall(iskeypressed, vk)
-        if ok and pressed then
+        local down = iskeypressed(vk)
+        if down then
             if UI.captureIgnore[vk] then
                 -- wait until the key that was held on capture start is released
             elseif vk == 0x1B then
@@ -1628,7 +1971,6 @@ local function pollCapture()
 end
 
 local function afterToggle()
-    lastWorldKey = ""
     updateESP()
 end
 
@@ -1637,7 +1979,6 @@ local function resetToDefaults()
         settings[key] = value
     end
     saveSettings()
-    lastWorldKey = ""
     updateESP()
     UI.status = "Settings reset"
 end
@@ -1684,6 +2025,7 @@ local function act(hb, mx, my)
     elseif hb.kind == "pickerclose" then
         UI.picker = nil
         UI.pickerDrag = nil
+        saveSettings()
         UI.status = "Ready"
     elseif hb.kind == "keybind" then
         UI.picker = nil
@@ -1696,6 +2038,11 @@ local function act(hb, mx, my)
         elseif data.row.action == "close" then
             menu.visible = false
             UI.expanded = nil
+            UI.picker = nil
+            UI.pickerDrag = nil
+            -- Hide the menu drawings and keep them for reuse.
+            hideUI()
+            return
         end
     end
     layoutMenu()
@@ -1738,6 +2085,7 @@ end
 layoutMenu = function()
     beginUI()
     if not menu.visible then
+        finishUI()
         return
     end
 
@@ -1955,43 +2303,41 @@ layoutMenu = function()
     else
         UI.pickerRect = nil
     end
+
+    finishUI()
 end
 
 -- ============================================================
 -- Main loop
 -- ============================================================
 
-local function gameFocused()
-    if not isrbxactive then
-        return true
-    end
-    local ok, value = pcall(isrbxactive)
-    return ok and value and true or (not ok and true) or false
-end
-
 local function menuKeyDownNow()
-    local ok, value = pcall(iskeypressed, settings.menuKey)
-    return ok and value and true or false
+    return iskeypressed(settings.menuKey) and true or false
 end
 
 STATE.cleanup = function()
     clearESP()
-    for i = 1, #allDrawings do
+    destroyUI()
+    if timerText then
         pcall(function()
-            allDrawings[i]:Remove()
+            timerText:Remove()
         end)
     end
+    if voltText then
+        pcall(function()
+            voltText:Remove()
+        end)
+    end
+    for i = 1, #allDrawings do
+        allDrawings[i]:Remove()
+    end
     allDrawings = {}
-    freeSquares = {}
-    freeTexts = {}
-    activeSquares = {}
-    activeTexts = {}
-    UI.squares = {}
-    UI.texts = {}
 end
 
 updateESP()
-layoutMenu()
+-- Menu drawings are NOT created here: while you play with the menu closed the
+-- overlay then holds zero menu Drawing objects, exactly like the old script.
+-- layoutMenu() runs the first time the menu is opened.
 
 pcall(function()
     notify("The rake remastered loaded. " .. keyName(settings.menuKey) .. " for menu.", "The rake remastered", 4)
@@ -1999,100 +2345,121 @@ end)
 
 local menuKeyDown = false
 local lastPressed = false
-local lastWarn = 0
+local lastInputAt = 0
+local lastCaptureAt = 0
 
-STATE.conn = runService.RenderStepped:Connect(function()
+-- Named (not a per-frame closure) so the hot path allocates nothing.
+local function onRender()
     if not STATE.alive then
         return
     end
-    local ok, err = pcall(function()
-        local now = tick()
-        local focused = gameFocused()
-        local mx, my = 0, 0
+    local now = tick()
+    STATE.lastBeat = now
+
+    -- Exactly like the other working menu in this folder: mouse and clicks
+    -- every frame while the menu is open. Only the toggle key is sampled at
+    -- 20 Hz while playing, and the ESP itself runs every frame regardless.
+    local menuOpen = menu.visible or UI.capturing
+    local focused, down, polled = true, false, false
+    if menuOpen or (now - lastInputAt >= 0.05) then
+        lastInputAt = now
+        polled = true
+        down = menuKeyDownNow()
+    end
+    local pressed, mx, my = false, 0, 0
+    if menuOpen then
+        pressed = ismouse1pressed()
         if mouse then
             mx = mouse.X
             my = mouse.Y
         end
-        local pressed = ismouse1pressed()
+    end
 
-        if UI.capturing then
-            if focused then
-                pollCapture()
-            end
-        else
-            local down = menuKeyDownNow()
-            if UI.justBound then
+    if UI.capturing then
+        -- ~30 Hz: key capture scans ~245 virtual keys per pass, doing that
+        -- every frame is pure bridge traffic.
+        if focused and now - lastCaptureAt >= 0.03 then
+            lastCaptureAt = now
+            pollCapture()
+        end
+    else
+        if UI.justBound then
+            if polled then
                 menuKeyDown = down
                 UI.justBound = false
-            elseif down and not menuKeyDown and focused then
-                menu.visible = not menu.visible
-                menu.dragging = false
-                UI.hoverId = nil
-                if not menu.visible then
-                    UI.expanded = nil
-                    UI.picker = nil
-                    UI.pickerDrag = nil
-                end
-                layoutMenu()
             end
-            menuKeyDown = down
-        end
-
-        if menu.visible then
-            if not UI.capturing then
-                if pressed and not lastPressed and focused then
-                    handleClick(mx, my)
-                end
-                if menu.dragging then
-                    if pressed then
-                        menu.x = mx - menu.dragX
-                        menu.y = my - menu.dragY
-                        layoutMenu()
-                    else
-                        menu.dragging = false
-                    end
-                end
-                if UI.pickerDrag then
-                    if pressed then
-                        applyPickerMouse(mx)
-                    else
-                        UI.pickerDrag = nil
-                        lastWorldKey = ""
-                        updateESP()
-                    end
-                end
-            end
-            if focused and not menu.dragging and not UI.capturing and not UI.pickerDrag then
-                local hb = topHit(mx, my)
-                local id = hb and hb.id or nil
-                if id ~= UI.hoverId then
-                    UI.hoverId = id
-                    layoutMenu()
-                end
-            end
-        else
+        elseif polled and down and not menuKeyDown and focused then
+            menu.visible = not menu.visible
             menu.dragging = false
             UI.hoverId = nil
+            if menu.visible then
+                layoutMenu()
+            else
+                UI.expanded = nil
+                UI.picker = nil
+                UI.pickerDrag = nil
+                -- Hide the menu drawings instead of destroying them: repeated
+                -- Drawing.new/Remove on every open/close was slowly loading
+                -- the external up. They are reused next time.
+                hideUI()
+            end
         end
-        lastPressed = pressed
-
-        updateTimer(now)
-
-        if anyESP() then
-            scanWorld(now)
-            updatePositions(now)
-        end
-    end)
-
-    if not ok then
-        local now = tick()
-        if now - lastWarn > 2 then
-            lastWarn = now
-            warn("The rake remastered: " .. tostring(err))
+        if polled then
+            menuKeyDown = down
         end
     end
-end)
 
-while STATE.alive do
-    task.wait(1)
+    if menu.visible then
+        if not UI.capturing then
+            if pressed and not lastPressed and focused then
+                handleClick(mx, my)
+            end
+            if menu.dragging then
+                if pressed then
+                    menu.x = mx - menu.dragX
+                    menu.y = my - menu.dragY
+                    layoutMenu()
+                else
+                    menu.dragging = false
+                end
+            end
+            if UI.pickerDrag then
+                if pressed then
+                    applyPickerMouse(mx)
+                else
+                    UI.pickerDrag = nil
+                    saveSettings()
+                    updateESP()
+                end
+            end
+        end
+        if focused and not menu.dragging and not UI.capturing and not UI.pickerDrag then
+            local hb = topHit(mx, my)
+            local id = hb and hb.id or nil
+            if id ~= UI.hoverId then
+                UI.hoverId = id
+                layoutMenu()
+            end
+        end
+    else
+        menu.dragging = false
+        UI.hoverId = nil
+    end
+    lastPressed = pressed
+
+    updateTimer(now)
+
+    if anyESP() then
+        scanWorld(now)
+        updatePositions(now)
+    end
+
+    if pendingRemovalCount > 0 then
+        -- Small trickle normally; if a lot is queued (map change, all ESP was
+        -- cleared) drain faster so nothing invisible lingers for seconds.
+        local limit = REMOVALS_PER_FRAME + math.floor(pendingRemovalCount / 25)
+        flushRemovals(limit)
+    end
 end
+
+STATE.conn = runService.RenderStepped:Connect(onRender)
