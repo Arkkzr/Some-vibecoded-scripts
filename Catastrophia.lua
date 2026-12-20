@@ -2155,10 +2155,15 @@ local function applyVisibility()
                     item.valueText.Visible = show
                     item.track.Visible = show
                     item.fill.Visible = show
-                elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" or item.kind == "playerrow" then
+                elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
                     item.text.Visible = show
                     item.valueText.Visible = show
                     item.arrow.Visible = show
+                elseif item.kind == "playerrow" then
+                    local rowShow = show and item.playerName ~= nil
+                    item.text.Visible = rowShow
+                    item.valueText.Visible = rowShow
+                    item.arrow.Visible = rowShow
                 elseif item.kind == "pager" then
                     item.text.Visible = show
                 elseif item.kind == "openpick" then
@@ -2527,13 +2532,23 @@ local function layoutMenu()
             item.track.Size = Vector2.new(cw, trackH)
             item.fill.Position = Vector2.new(cx, ty)
             item.trackH = trackH
-        elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" or item.kind == "playerrow" then
+        elseif item.kind == "playerrow" then
+            collectPlayerListRoster()
+            local idx = (plist.page - 1) * plist.slots + (item.slot or 0)
+            if plist.roster[idx] then
+                item.text.Position = Vector2.new(cx, cy + small)
+                local valW = measureText("High priority", 12, false, S)
+                item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(24 * S + 0.5), cy + small)
+                item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
+                item.h = rowH + rowGap
+            else
+                item.h = 0
+            end
+        elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
             item.text.Position = Vector2.new(cx, cy + small)
             local reserve = "99 selected"
             if item.kind == "choice" then
                 reserve = "Toggle"
-            elseif item.kind == "playerrow" then
-                reserve = "High priority"
             elseif item.kind == "keybind" then
                 reserve = "Press a key..."
             end
@@ -2716,6 +2731,11 @@ local function refreshWidgets()
             collectPlayerListRoster()
             local idx = (plist.page - 1) * plist.slots + (item.slot or 0)
             local nm = plist.roster[idx]
+            local had = item.playerName ~= nil
+            local has = nm ~= nil
+            if had ~= has then
+                plist.needsLayout = true
+            end
             local text = ""
             local valueText = ""
             local valueColor = COL.muted
@@ -2744,6 +2764,9 @@ local function refreshWidgets()
                 item.valueColKey = colKey
                 item.valueText.Color = valueColor
             end
+            item.text.Visible = has and menu.visible
+            item.valueText.Visible = has and menu.visible
+            item.arrow.Visible = has and menu.visible
         elseif item.kind == "pager" then
             collectPlayerListRoster()
             local text = "Page " .. tostring(plist.page) .. "/" .. tostring(plist.pages)
@@ -2899,10 +2922,28 @@ local function hideScoreboard()
 end
 
 local function collectScoreboardEntries()
-    refreshUserIdNames()
+    refreshUserIdNames(true)
     local entries = {}
     if not charactersFolder or not charactersFolder.Parent then
         return entries
+    end
+    -- Only real online players: names from game.Players (covers characters
+    -- named by UserId too). Stale sleeper bodies / NPCs in Characters are ignored.
+    local valid = {}
+    local havePlayerList = false
+    local okP, players = pcall(function()
+        return game.Players:GetPlayers()
+    end)
+    if okP and type(players) == "table" then
+        havePlayerList = true
+        for i = 1, #players do
+            local okN, nm = pcall(function()
+                return players[i].Name
+            end)
+            if okN and type(nm) == "string" and nm ~= "" then
+                valid[string.lower(nm)] = true
+            end
+        end
     end
     local myChar = player and player.Character
     local kids = charactersFolder:GetChildren()
@@ -2913,7 +2954,9 @@ local function collectScoreboardEntries()
         end)
         if okName and type(mname) == "string" and mname ~= "" then
             local isLocal = (model == myChar) or (localName ~= nil and mname == localName)
-            if (not isLocal) or settings.scoreboardLocal == true then
+            local lbl = characterLabel(model)
+            local online = isLocal or (not havePlayerList) or valid[string.lower(lbl)] == true
+            if online and ((not isLocal) or settings.scoreboardLocal == true) then
                 local hum = nil
                 local okHum, h = pcall(function()
                     return model:FindFirstChild("Humanoid")
@@ -2937,7 +2980,6 @@ local function collectScoreboardEntries()
                         maxHp = mhv
                     end
                 end
-                local lbl = characterLabel(model)
                 entries[#entries + 1] = {
                     name = lbl,
                     tag = getPlayerTag(lbl),
@@ -3794,6 +3836,11 @@ STATE.conn = RunService.RenderStepped:Connect(function()
                 end
             end
             if menu.visible or menu.capturing then
+                refreshWidgets()
+            end
+            if plist.needsLayout and menu.visible and not menu.capturing then
+                plist.needsLayout = false
+                layoutMenu()
                 refreshWidgets()
             end
             if settingsDirty and now - lastSave >= 0.4 then
