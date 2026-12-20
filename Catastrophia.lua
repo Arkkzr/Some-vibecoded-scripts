@@ -17,6 +17,7 @@ local settings = {
     showResources = false,
     showSleepers = false,
     showSleepingBags = false,
+    resolveNames = false,
     showAnimals = false,
     showSoldiers = false,
     showMonsters = false,
@@ -44,9 +45,16 @@ local settings = {
     colorPlayerHealth = "7cff4d",
     colorPlayerHealthText = "7cff4d",
     colorPlayerDistance = "ffd24d",
-    uiScale = 1,
     menuKey = 0xA1,
     accent = "407cbe",
+    scoreboard = false,
+    scoreboardKey = 0x09,
+    scoreboardKeyMode = "toggle",
+    scoreboardLocal = true,
+    colorScoreboardLocal = "ff8c42",
+    playerList = {},
+    colorWhitelist = "5fa8ff",
+    colorHighPriority = "ff4d4d",
 }
 
 local SAVE_FILE = "Catastrophia_saved_settings.txt"
@@ -205,12 +213,14 @@ local USEFUL_ITEMS = {
     ["Wooden door"] = Color3.fromRGB(255, 131, 244),
     ["DarekMaly"] = Color3.fromRGB(110, 225, 140),
     ["DarekStredni"] = Color3.fromRGB(255, 215, 95),
+    ["DarekVelky"] = Color3.fromRGB(255, 70, 70),
 }
 
 -- Winter event gifts: display names for the Loot folder.
 local LOOT_DISPLAY = {
     ["DarekMaly"] = "Small Gift",
     ["DarekStredni"] = "Medium Gift",
+    ["DarekVelky"] = "Big Gift",
 }
 
 local CHEST_COLORS = {
@@ -252,6 +262,20 @@ local RENDER_INTERVAL = 1 / 120
 local lastRenderAt = 0
 local doorCache = {}
 local lastDoorScan = 0
+local scanCo = nil
+local scanBudget = 0
+local SCAN_CHUNK = 24
+
+-- rebuildTargets is a coroutine: it yields every SCAN_CHUNK loop steps so the
+-- world scan can never block a frame (Protection Signs / Raid Logger / Doors
+-- used to freeze the ESP for about a second every scan).
+local function scanYield()
+    scanBudget = scanBudget + 1
+    if scanBudget >= SCAN_CHUNK then
+        scanBudget = 0
+        coroutine.yield()
+    end
+end
 
 -- ------------------------------------------------------------
 -- Projection is pure Lua: the bridge WorldToScreen froze the
@@ -413,14 +437,16 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
 end
 
 local NAMES_FILE = "Catastrophia_names_cache.txt"
-local nameCache = {}
-local nameQueue = {}
-local nameQueued = {}
-local nameRetry = {}
-local nameAttempts = {}
-local nameDead = {}
-local nameWrites = 0
-local httpDelay = 1
+local NS = {
+    cache = {},
+    queue = {},
+    queued = {},
+    retry = {},
+    attempts = {},
+    dead = {},
+    writes = 0,
+    delay = 1,
+}
 
 local function loadNameCache()
     local okFile, hasFile = pcall(function()
@@ -438,34 +464,35 @@ local function loadNameCache()
     for line in string.gmatch(data, "[^\r\n]+") do
         local id, name = string.match(line, "^(%d+)=(.*)$")
         if id and name and #name > 0 then
-            nameCache[id] = name
+            NS.cache[id] = name
         end
     end
 end
 
 local function saveNameCache()
     local lines = {}
-    for id, name in pairs(nameCache) do
+    for id, name in pairs(NS.cache) do
         lines[#lines + 1] = id .. "=" .. name
     end
     table.sort(lines)
+    NS.writes = 0
     pcall(function()
         writefile(NAMES_FILE, table.concat(lines, "\n") .. "\n")
     end)
 end
 
 local function requestName(id)
-    if not settings.resolveNames then
+    if settings.resolveNames ~= true then
         return
     end
-    if nameCache[id] or nameQueued[id] or nameDead[id] or nameRetry[id] then
+    if NS.cache[id] or NS.queued[id] or NS.dead[id] or NS.retry[id] then
         return
     end
-    if #nameQueue > 400 then
+    if #NS.queue > 500 then
         return
     end
-    nameQueued[id] = true
-    nameQueue[#nameQueue + 1] = id
+    NS.queued[id] = true
+    NS.queue[#NS.queue + 1] = id
 end
 
 local function modelUserId(model)
@@ -489,7 +516,7 @@ local function playerLabel(model, fallback)
     if not id then
         return fallback
     end
-    local cached = nameCache[id]
+    local cached = NS.cache[id]
     if cached then
         return cached
     end
@@ -499,56 +526,68 @@ end
 
 loadNameCache()
 
--- Background nickname resolver: runs on its own thread, never inside the
--- render frame. HTTP is throttled and only queued ids are fetched.
+-- Background nickname resolver: only runs while "Resolve nicknames" is enabled.
+-- Every successfully resolved id is cached on disk, so already-known sleepers
+-- and sleeping bags never trigger another HTTP request.
 task.spawn(function()
     while STATE.alive do
-        local now = tick()
-        for id, readyAt in pairs(nameRetry) do
-            if now >= readyAt then
-                nameRetry[id] = nil
-                if not nameQueued[id] and not nameCache[id] and not nameDead[id] then
-                    nameQueued[id] = true
-                    nameQueue[#nameQueue + 1] = id
+        if settings.resolveNames ~= true then
+            if NS.writes > 0 then
+                saveNameCache()
+            end
+            task.wait(0.5)
+        else
+            local now = tick()
+            for id, readyAt in pairs(NS.retry) do
+                if now >= readyAt then
+                    NS.retry[id] = nil
+                    if not NS.queued[id] and not NS.cache[id] and not NS.dead[id] then
+                        if #NS.queue <= 500 then
+                            NS.queued[id] = true
+                            NS.queue[#NS.queue + 1] = id
+                        end
+                    end
                 end
             end
-        end
 
-        local id = table.remove(nameQueue, 1)
-        if id then
-            nameQueued[id] = nil
-            local ok, body = pcall(function()
-                return game:HttpGet("https://users.roblox.com/v1/users/" .. id)
-            end)
-            local name = nil
-            if ok and type(body) == "string" then
-                name = string.match(body, '"name":"([^"]+)"')
-            end
-            if name and #name > 0 and name ~= "null" then
-                nameCache[id] = name
-                nameAttempts[id] = nil
-                nameWrites = nameWrites + 1
-                httpDelay = 1
-                if nameWrites >= 8 then
-                    nameWrites = 0
+            local id = table.remove(NS.queue, 1)
+            if id then
+                NS.queued[id] = nil
+                local ok, body = pcall(function()
+                    return httpget("https://users.roblox.com/v1/users/" .. id)
+                end)
+                local name = nil
+                if ok and type(body) == "string" then
+                    name = string.match(body, '"name":"([^"]+)"')
+                end
+                if name and #name > 0 and name ~= "null" then
+                    NS.cache[id] = name
+                    NS.attempts[id] = nil
+                    NS.writes = NS.writes + 1
+                    NS.delay = 1
+                    if NS.writes >= 4 then
+                        saveNameCache()
+                    end
+                else
+                    local attempts = (NS.attempts[id] or 0) + 1
+                    if attempts >= 4 then
+                        NS.attempts[id] = nil
+                        NS.dead[id] = true
+                    else
+                        NS.attempts[id] = attempts
+                        NS.retry[id] = tick() + attempts * 15
+                    end
+                    if type(body) == "string" and (string.find(body, "429", 1, true) or string.find(body, "Too Many Requests", 1, true)) then
+                        NS.delay = math.min(NS.delay + 1, 6)
+                    end
+                end
+                task.wait(NS.delay)
+            else
+                if NS.writes > 0 then
                     saveNameCache()
                 end
-            else
-                local attempts = (nameAttempts[id] or 0) + 1
-                if attempts >= 4 then
-                    nameAttempts[id] = nil
-                    nameDead[id] = true
-                else
-                    nameAttempts[id] = attempts
-                    nameRetry[id] = tick() + attempts * 15
-                end
-                if type(body) == "string" and (string.find(body, "429", 1, true) or string.find(body, "Too Many Requests", 1, true)) then
-                    httpDelay = math.min(httpDelay + 1, 6)
-                end
+                task.wait(0.5)
             end
-            task.wait(httpDelay)
-        else
-            task.wait(0.5)
         end
     end
 end)
@@ -637,6 +676,7 @@ local function matchesFilter(name, filters)
 end
 
 local function rebuildTargets()
+    scanBudget = 0
     buildTargets = {}
     scanPlayerPos = cachedPlayerPos
 
@@ -645,6 +685,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local child = kids[i]
                 if child.Name == "MilitaryCrate" and isPart(child) then
                     addTarget(child, "Military Crate", Color3.fromRGB(85, 107, 47), false)
@@ -658,6 +699,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local item = kids[i]
                 local itemName = item.Name
                 if itemName and not IGNORED_ITEMS[itemName] then
@@ -675,6 +717,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local obj = kids[i]
                 if isPart(obj) then
                     local objName = obj.Name
@@ -696,6 +739,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local part = partFrom(kids[i], "HumanoidRootPart")
                 if part then
                     addTarget(part, playerLabel(kids[i], "Sleeper"), Color3.fromRGB(245, 222, 179), true)
@@ -709,6 +753,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local part = partFrom(kids[i], nil)
                 if part then
                     addTarget(part, playerLabel(kids[i], "Sleeping bag"), Color3.fromRGB(0, 255, 0), false)
@@ -722,6 +767,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local animal = kids[i]
                 local animalType = getAnimalType(animal)
                 if matchesFilter(animalType, settings.animalFilter) then
@@ -743,6 +789,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local part = partFrom(kids[i], "HumanoidRootPart")
                 if part then
                     addTarget(part, "Soldier", Color3.fromRGB(255, 0, 0), true, nil, SOLDIER_Y_OFFSET)
@@ -756,6 +803,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local monster = kids[i]
                 local monsterName = monster.Name
                 local part = partFrom(monster, "HumanoidRootPart")
@@ -771,6 +819,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local sign = kids[i]
                 if isPart(sign) then
                     local names = {}
@@ -799,6 +848,7 @@ local function rebuildTargets()
         if folder then
             local kids = childrenOf(folder)
             for i = 1, #kids do
+                scanYield()
                 local child = kids[i]
                 local childName = child.Name
                 if settings.showRaidLogger and childName and string.find(childName, "RaidLogger", 1, true) then
@@ -825,13 +875,16 @@ local function rebuildTargets()
             if buildings then
                 local bKids = childrenOf(buildings)
                 for i = 1, #bKids do
+                    scanYield()
                     local cKids = childrenOf(bKids[i])
                     for j = 1, #cKids do
+                        scanYield()
                         local child = cKids[j]
                         local childName = child.Name
                         if childName == "Doorway" or childName == "StoneDoorway" then
                             local pKids = childrenOf(child)
                             for k = 1, #pKids do
+                                scanYield()
                                 local node = pKids[k]
                                 if isPart(node) then
                                     local doorName = node.Name
@@ -841,6 +894,7 @@ local function rebuildTargets()
                                 else
                                     local inner = childrenOf(node)
                                     for m = 1, #inner do
+                                        scanYield()
                                         local innerNode = inner[m]
                                         if isPart(innerNode) then
                                             local doorName = innerNode.Name
@@ -859,6 +913,7 @@ local function rebuildTargets()
         end
 
         for i = 1, #doorCache do
+            scanYield()
             local door = doorCache[i]
             local text = door.name
             if settings.showDoorHP then
@@ -879,6 +934,7 @@ local function rebuildTargets()
         if items then
             local kids = childrenOf(items)
             for i = 1, #kids do
+                scanYield()
                 local obj = kids[i]
                 local objName = obj.Name
                 if objName and CHEST_COLORS[objName] then
@@ -899,6 +955,28 @@ local function rebuildTargets()
 
     targets = buildTargets
     buildTargets = nil
+end
+
+local function startScan()
+    if scanCo then
+        return
+    end
+    buildTargets = nil
+    scanBudget = 0
+    scanCo = coroutine.create(rebuildTargets)
+end
+
+local function stepScan()
+    if not scanCo then
+        return
+    end
+    local ok, err = coroutine.resume(scanCo)
+    if not ok then
+        scanCo = nil
+        buildTargets = nil
+    elseif coroutine.status(scanCo) == "dead" then
+        scanCo = nil
+    end
 end
 
 local MAX_LABELS = 120
@@ -1032,6 +1110,177 @@ local function parseHexColor(hex, dr, dg, db)
     end
     return dr or 255, dg or 255, db or 255
 end
+
+-- ------------------------------------------------------------
+-- Player list tags: None / Whitelist / High priority
+-- Stored in settings.playerList as "name=status" tokens.
+-- ------------------------------------------------------------
+local playerStatus = {}
+local plist = { roster = {}, pages = 1, page = 1, lastAt = 0, slots = 10 }
+local TAG = {
+    labels = { none = "None", whitelist = "Whitelist", high = "High priority" },
+    options = { "None", "Whitelist", "High priority" },
+    values = { "none", "whitelist", "high" },
+}
+
+local function loadPlayerList()
+    playerStatus = {}
+    local raw = settings.playerList
+    if type(raw) == "table" then
+        for i = 1, #raw do
+            local nm, st = string.match(tostring(raw[i]), "^(.-)=([%a]+)$")
+            if nm and nm ~= "" and (st == "whitelist" or st == "high") then
+                playerStatus[string.lower(nm)] = st
+            end
+        end
+    end
+end
+
+local function savePlayerList()
+    local list = {}
+    for key, st in pairs(playerStatus) do
+        if st == "whitelist" or st == "high" then
+            list[#list + 1] = key .. "=" .. st
+        end
+    end
+    table.sort(list)
+    settings.playerList = list
+    settingsDirty = true
+end
+
+local function getPlayerTag(name)
+    if type(name) ~= "string" then
+        return nil
+    end
+    return playerStatus[string.lower(name)]
+end
+
+local function setPlayerTag(name, tag)
+    if type(name) ~= "string" or name == "" then
+        return
+    end
+    local key = string.lower(name)
+    if tag == "whitelist" or tag == "high" then
+        playerStatus[key] = tag
+    else
+        playerStatus[key] = nil
+    end
+    savePlayerList()
+    saveSettings()
+end
+
+local tagColorCache = {}
+local function colorFromHexCached(hex, dr, dg, db)
+    local hk = tostring(hex) .. "|" .. tostring(dr) .. "|" .. tostring(dg) .. "|" .. tostring(db)
+    local c = tagColorCache[hk]
+    if not c then
+        local r, g, b = parseHexColor(hex, dr, dg, db)
+        c = Color3.fromRGB(r, g, b)
+        tagColorCache[hk] = c
+    end
+    return c, hk
+end
+
+local function tagStyle(tag)
+    if tag == "whitelist" then
+        local c, key = colorFromHexCached(settings.colorWhitelist, 95, 168, 255)
+        return c, "wl:" .. key
+    elseif tag == "high" then
+        local c, key = colorFromHexCached(settings.colorHighPriority, 255, 77, 77)
+        return c, "hi:" .. key
+    end
+    return nil, nil
+end
+
+-- Maps UserId -> Roblox name so characters named by id resolve exactly like
+-- the entries from game.Players. Keeps one consistent name for tags.
+local umap = { names = {}, at = 0 }
+local function refreshUserIdNames(force)
+    local now = tick()
+    if not force and now - umap.at < 2 then
+        return
+    end
+    umap.at = now
+    local map = {}
+    local okP, players = pcall(function()
+        return game.Players:GetPlayers()
+    end)
+    if okP and type(players) == "table" then
+        for i = 1, #players do
+            local okId, uid = pcall(function()
+                return players[i].UserId
+            end)
+            local okN, nm = pcall(function()
+                return players[i].Name
+            end)
+            if okId and okN and type(uid) == "number" and type(nm) == "string" and nm ~= "" then
+                map[tostring(uid)] = nm
+            end
+        end
+    end
+    umap.names = map
+end
+
+local function characterLabel(model)
+    local id = modelUserId(model)
+    if id then
+        local nm = umap.names[id]
+        if nm then
+            return nm
+        end
+    end
+    return playerLabel(model, model.Name)
+end
+
+local function collectPlayerListRoster(force)
+    local now = tick()
+    if not force and now - plist.lastAt < 0.5 then
+        return
+    end
+    plist.lastAt = now
+    refreshUserIdNames(true)
+    local seen = {}
+    local out = {}
+    local myKey = localName and string.lower(localName) or nil
+    local function add(nm)
+        if type(nm) ~= "string" or nm == "" then
+            return
+        end
+        local key = string.lower(nm)
+        if key == myKey or seen[key] then
+            return
+        end
+        seen[key] = true
+        out[#out + 1] = nm
+    end
+    local okP, players = pcall(function()
+        return game.Players:GetPlayers()
+    end)
+    if okP and type(players) == "table" then
+        for i = 1, #players do
+            local okN, nm = pcall(function()
+                return players[i].Name
+            end)
+            if okN then
+                add(nm)
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        return string.lower(a) < string.lower(b)
+    end)
+    plist.roster = out
+    local pages = math.max(1, math.ceil(#out / plist.slots))
+    plist.pages = pages
+    if plist.page > pages then
+        plist.page = pages
+    end
+    if plist.page < 1 then
+        plist.page = 1
+    end
+end
+
+loadPlayerList()
 
 -- Rebuilds the Color3 values only when one of the saved hex colors changes.
 local playerColors = { key = nil }
@@ -1183,6 +1432,7 @@ local function putPlayerText(ui, k, obj, text, x, y, show, color, colorKey)
 end
 
 local function renderPlayers(now)
+    refreshUserIdNames()
     local pc = refreshPlayerColors()
     local used = 0
     if settings.showPlayers and charactersFolder and charactersFolder.Parent then
@@ -1217,11 +1467,24 @@ local function renderPlayers(now)
                                     local ui = playerUI[used]
                                     if ui then
                                         local dist = dSq and math.sqrt(dSq) or 0
-                                        if ui.boxCk ~= pc.boxKey then
+                                        local label = characterLabel(model)
+                                        local tag = getPlayerTag(label)
+                                        local tcol, tkey = tagStyle(tag)
+                                        if tcol then
+                                            if ui.boxCk ~= tkey then
+                                                ui.boxCk = tkey
+                                                ui.box.Color = tcol
+                                            end
+                                        elseif ui.boxCk ~= pc.boxKey then
                                             ui.boxCk = pc.boxKey
                                             ui.box.Color = pc.box
                                         end
-                                        if ui.barCk ~= pc.hpKey then
+                                        if tcol then
+                                            if ui.barCk ~= tkey then
+                                                ui.barCk = tkey
+                                                ui.hpBar.Color = tcol
+                                            end
+                                        elseif ui.barCk ~= pc.hpKey then
                                             ui.barCk = pc.hpKey
                                             ui.hpBar.Color = pc.hp
                                         end
@@ -1326,17 +1589,25 @@ local function renderPlayers(now)
                                             end
                                         end
 
-                                        local nameText = settings.playerName and playerLabel(model, model.Name) or ""
+                                        local nameText = settings.playerName and label or ""
                                         local distText = settings.playerDistance and (math.floor(dist + 0.5) .. "m") or ""
+                                        local nameColor, nameKey = pc.name, pc.nameKey
+                                        local distColor, distKey = pc.dist, pc.distKey
+                                        local hpTextColor, hpTextKey = pc.hpText, pc.hpTextKey
+                                        if tcol then
+                                            nameColor, nameKey = tcol, tkey .. "n"
+                                            distColor, distKey = tcol, tkey .. "d"
+                                            hpTextColor, hpTextKey = tcol, tkey .. "h"
+                                        end
                                         local hpText = ""
                                         if settings.playerHealthText and ui.health then
                                             hpText = math.floor(ui.health + 0.5) .. " HP"
                                         end
-                                        local hpX = showBar and (ix - 28) or (ix - 24)
+                                        local hpX = showBar and (ix - 25) or (ix - 21)
 
-                                        putPlayerText(ui, 1, ui.name, nameText, cx, topY - 12, inView and onScreen, pc.name, pc.nameKey)
-                                        putPlayerText(ui, 2, ui.dist, distText, cx, botY + 12, inView and onScreen, pc.dist, pc.distKey)
-                                        putPlayerText(ui, 3, ui.hp, hpText, hpX, cy - 6, inView and onScreen, pc.hpText, pc.hpTextKey)
+                                        putPlayerText(ui, 1, ui.name, nameText, cx, topY - 12, inView and onScreen, nameColor, nameKey)
+                                        putPlayerText(ui, 2, ui.dist, distText, cx, botY + 12, inView and onScreen, distColor, distKey)
+                                        putPlayerText(ui, 3, ui.hp, hpText, hpX, cy - 1, inView and onScreen, hpTextColor, hpTextKey)
                                     end
                                 end
                             end
@@ -1385,6 +1656,7 @@ local RunService = game:GetService("RunService")
 local MENU_KEY_DEFAULT = 0xA1
 
 local KEY_NAMES = {
+    [0x05] = "Mouse4", [0x06] = "Mouse5",
     [0x08] = "Backspace", [0x09] = "Tab", [0x0D] = "Enter",
     [0x10] = "Shift", [0x11] = "Ctrl", [0x12] = "Alt",
     [0x13] = "Pause", [0x14] = "CapsLock", [0x1B] = "Esc",
@@ -1416,7 +1688,7 @@ local function keyName(vk)
     return KEY_NAMES[vk] or ("VK" .. tostring(vk))
 end
 
-local CAPTURE_KEYS = {}
+local CAPTURE_KEYS = { 0x05, 0x06 } -- Mouse4 / Mouse5 are allowed for non-menu keybinds
 for vk = 8, 254 do
     -- Skip generic Shift/Ctrl/Alt so left/right versions bind separately.
     if vk ~= 0x10 and vk ~= 0x11 and vk ~= 0x12 then
@@ -1443,6 +1715,11 @@ do
     elseif k == 0x12 then
         settings.menuKey = 0xA4
     end
+
+    local sk = settings.scoreboardKey
+    if type(sk) ~= "number" or (sk ~= 0x05 and sk ~= 0x06 and (sk < 8 or sk > 254)) then
+        settings.scoreboardKey = 0x09
+    end
 end
 
 local function colorToHex(r, g, b)
@@ -1458,21 +1735,23 @@ local BASE_SLIDER_H = 30
 local BASE_CHECK = 13
 local POPUP_ROWS = 6
 
-local ar, ag, ab = parseHexColor(settings.accent, 64, 124, 190)
-local COL = {
-    title = Color3.fromRGB(13, 13, 15),
-    sidebar = Color3.fromRGB(25, 25, 28),
-    content = Color3.fromRGB(32, 32, 35),
-    border = Color3.fromRGB(52, 52, 58),
-    text = Color3.fromRGB(226, 226, 232),
-    muted = Color3.fromRGB(150, 150, 158),
-    accent = Color3.fromRGB(ar, ag, ab),
-    accentKey = ar .. "," .. ag .. "," .. ab,
-    hover = Color3.fromRGB(48, 48, 54),
-    track = Color3.fromRGB(46, 46, 51),
-    panel = Color3.fromRGB(28, 28, 31),
-    white = Color3.fromRGB(255, 255, 255),
-}
+local COL = (function()
+    local r, g, b = parseHexColor(settings.accent, 64, 124, 190)
+    return {
+        title = Color3.fromRGB(11, 11, 14),
+        sidebar = Color3.fromRGB(19, 19, 23),
+        content = Color3.fromRGB(25, 25, 29),
+        border = Color3.fromRGB(52, 52, 58),
+        text = Color3.fromRGB(226, 226, 232),
+        muted = Color3.fromRGB(150, 150, 158),
+        accent = Color3.fromRGB(r, g, b),
+        accentKey = r .. "," .. g .. "," .. b,
+        hover = Color3.fromRGB(48, 48, 54),
+        track = Color3.fromRGB(46, 46, 51),
+        panel = Color3.fromRGB(21, 21, 25),
+        white = Color3.fromRGB(255, 255, 255),
+    }
+end)()
 
 local menu = {
     x = 80,
@@ -1501,41 +1780,83 @@ local menu = {
 
 local RESOURCE_OPTIONS = { "StoneOre", "IronOre", "SulfurOre", "Barrel", "Golden berry", "Grass" }
 local ANIMAL_OPTIONS = { "Pig", "Wolf", "Bear", "Alligator", "Chicken" }
-local SCALE_VALUES = { 1, 1.25, 1.5, 1.75, 2 }
-local SCALE_LABELS = { "100%", "125%", "150%", "175%", "200%" }
 
 local uiTabs = {
     {
         name = "Player",
-        items = {
+        subs = {
             {
-                kind = "toggle",
-                label = "Players ESP",
-                key = "showPlayers",
-                options = {
-                    { label = "Name", key = "playerName", colorKey = "colorPlayerName" },
-                    { label = "Box", key = "playerBox", colorKey = "colorPlayerBox" },
-                    { label = "Health Bar", key = "playerHealth", colorKey = "colorPlayerHealth" },
-                    { label = "Health Text", key = "playerHealthText", colorKey = "colorPlayerHealthText" },
-                    { label = "Distance", key = "playerDistance", colorKey = "colorPlayerDistance" },
+                name = "ESP",
+                items = {
+                    {
+                        kind = "toggle",
+                        label = "Players ESP",
+                        key = "showPlayers",
+                        options = {
+                            { label = "Name", key = "playerName", colorKey = "colorPlayerName" },
+                            { label = "Box", key = "playerBox", colorKey = "colorPlayerBox" },
+                            { label = "Health Bar", key = "playerHealth", colorKey = "colorPlayerHealth" },
+                            { label = "Health Text", key = "playerHealthText", colorKey = "colorPlayerHealthText" },
+                            { label = "Distance", key = "playerDistance", colorKey = "colorPlayerDistance" },
+                        },
+                    },
+                    { kind = "slider", label = "Player Distance", key = "playerMaxDistance", min = 0, max = 5000, step = 50, decimals = 0 },
                 },
             },
-            { kind = "slider", label = "Player Distance", key = "playerMaxDistance", min = 0, max = 5000, step = 50, decimals = 0 },
+            {
+                name = "Player list",
+                items = {
+                    { kind = "section", label = "Players" },
+                    { kind = "playerrow", slot = 1 },
+                    { kind = "playerrow", slot = 2 },
+                    { kind = "playerrow", slot = 3 },
+                    { kind = "playerrow", slot = 4 },
+                    { kind = "playerrow", slot = 5 },
+                    { kind = "playerrow", slot = 6 },
+                    { kind = "playerrow", slot = 7 },
+                    { kind = "playerrow", slot = 8 },
+                    { kind = "playerrow", slot = 9 },
+                    { kind = "playerrow", slot = 10 },
+                    { kind = "section", label = "Colors" },
+                    { kind = "openpick", label = "Whitelist Color", key = "colorWhitelist", dr = 95, dg = 168, db = 255 },
+                    { kind = "openpick", label = "High Priority Color", key = "colorHighPriority", dr = 255, dg = 77, db = 77 },
+                },
+            },
         },
     },
     {
         name = "Visuals",
-        items = {
-            { kind = "section", label = "Farm" },
-            { kind = "toggle", label = "Military Crate", key = "showMilitaryCrate" },
-            { kind = "toggle", label = "Loot", key = "showLoot" },
-            { kind = "toggle", label = "Resources", key = "showResources" },
-            { kind = "multi", label = "Resource Types", key = "resourceFilter", options = RESOURCE_OPTIONS },
-            { kind = "section", label = "Mobs" },
-            { kind = "toggle", label = "Soldiers", key = "showSoldiers" },
-            { kind = "toggle", label = "Animals", key = "showAnimals" },
-            { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS },
-            { kind = "toggle", label = "Monsters", key = "showMonsters" },
+        subs = {
+            {
+                name = "ESP",
+                items = {
+                    { kind = "section", label = "Farm" },
+                    { kind = "toggle", label = "Military Crate", key = "showMilitaryCrate" },
+                    { kind = "toggle", label = "Loot", key = "showLoot" },
+                    { kind = "toggle", label = "Resources", key = "showResources" },
+                    { kind = "multi", label = "Resource Types", key = "resourceFilter", options = RESOURCE_OPTIONS },
+                    { kind = "section", label = "Mobs" },
+                    { kind = "toggle", label = "Soldiers", key = "showSoldiers" },
+                    { kind = "toggle", label = "Animals", key = "showAnimals" },
+                    { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS },
+                    { kind = "toggle", label = "Monsters", key = "showMonsters" },
+                },
+            },
+            {
+                name = "Interface",
+                items = {
+                    {
+                        kind = "toggle",
+                        label = "Scaleform UI",
+                        key = "scoreboard",
+                        options = {
+                            { label = "Local player", key = "scoreboardLocal", colorKey = "colorScoreboardLocal" },
+                        },
+                    },
+                    { kind = "keybind", label = "Keybind", key = "scoreboardKey" },
+                    { kind = "choice", label = "Keybind Type", key = "scoreboardKeyMode", options = { "Toggle", "Hold" }, values = { "toggle", "hold" } },
+                },
+            },
         },
     },
     {
@@ -1562,13 +1883,21 @@ local uiTabs = {
         name = "Settings",
         items = {
             { kind = "slider", label = "Max Distance", key = "maxDistance", min = 100, max = 3000, step = 50, decimals = 0 },
+            { kind = "toggle", label = "Resolve nicknames", key = "resolveNames" },
             { kind = "section", label = "Interface" },
             { kind = "openpick", label = "Accent Color", key = "accent" },
-            { kind = "choice", label = "DPI Scale", key = "uiScale", values = SCALE_VALUES, options = SCALE_LABELS },
             { kind = "keybind", label = "Menu Keybind", key = "menuKey" },
         },
     },
 }
+
+for i = 1, #uiTabs do
+    local tab = uiTabs[i]
+    if tab.subs then
+        tab.subIdx = 1
+        tab.items = tab.subs[1].items
+    end
+end
 
 local sizedTexts = {}
 
@@ -1597,6 +1926,7 @@ local function drect(color, z)
     s.Filled = true
     s.Color = color
     s.Outline = false
+    s.Transparency = 1 -- Matcha: 1 = opaque, 0 = invisible
     s.Visible = false
     s.ZIndex = z or 12
     return s
@@ -1637,7 +1967,7 @@ chrome.titleText = dtext("Catastrophia", 15, COL.text, true, 20)
 chrome.hint = dtext("RShift", 11, COL.muted, false, 20)
 
 local hoverRect = drect(COL.hover, 15)
-hoverRect.Transparency = 0.25
+hoverRect.Transparency = 0.35
 
 for i = 1, #uiTabs do
     local tab = uiTabs[i]
@@ -1647,8 +1977,21 @@ end
 
 for ti = 1, #uiTabs do
     local tab = uiTabs[ti]
-    for ii = 1, #tab.items do
-        local item = tab.items[ii]
+    if tab.subs then
+        for si = 1, #tab.subs do
+            local sub = tab.subs[si]
+            sub.bg = drect(COL.sidebar, 15)
+            sub.text = dtext(sub.name, 12, COL.muted, false, 20)
+        end
+    end
+    local groups = tab.subs
+    if not groups then
+        groups = { { items = tab.items } }
+    end
+    for gi = 1, #groups do
+        local groupItems = groups[gi].items
+        for ii = 1, #groupItems do
+            local item = groupItems[ii]
         if item.kind == "section" then
             item.text = dtext(item.label, 12, COL.muted, true, 20)
         elseif item.kind == "toggle" then
@@ -1695,10 +2038,17 @@ for ti = 1, #uiTabs do
             item.text = dtext(item.label, 13, COL.text, false, 20)
             item.valueText = dtext("", 12, COL.muted, false, 20)
             item.arrow = dtext(">", 12, COL.muted, false, 20)
+        elseif item.kind == "playerrow" then
+            item.text = dtext("", 13, COL.text, false, 20)
+            item.valueText = dtext("", 12, COL.muted, false, 20)
+            item.arrow = dtext(">", 12, COL.muted, false, 20)
+        elseif item.kind == "pager" then
+            item.text = dtext("", 12, COL.muted, false, 20)
         elseif item.kind == "openpick" then
             item.text = dtext(item.label, 13, COL.text, false, 20)
             item.hex = dtext("", 12, COL.muted, false, 20)
             item.swatch = drect(COL.accent, 16)
+        end
         end
     end
 end
@@ -1765,41 +2115,57 @@ local function applyVisibility()
         tab.bg.Visible = v
         tab.text.Visible = v
         local active = i == menu.tab
-        for ii = 1, #tab.items do
-            local item = tab.items[ii]
-            local show = v and active
-            if item.kind == "section" then
-                item.text.Visible = show
-            elseif item.kind == "toggle" then
-                item.box.Visible = show
-                item.text.Visible = show
-                if item.options then
-                    item.gearBg.Visible = show
-                    item.gearText.Visible = show
-                    local subShow = show and menu.expanded == item
-                    item.panel.Visible = subShow
-                    for oi = 1, #item.options do
-                        local opt = item.options[oi]
-                        opt.box.Visible = subShow
-                        opt.text.Visible = subShow
-                        if opt.colorBtn then
-                            opt.colorBtn.Visible = subShow
+        if tab.subs then
+            for si = 1, #tab.subs do
+                local sub = tab.subs[si]
+                sub.bg.Visible = v and active
+                sub.text.Visible = v and active
+            end
+        end
+        local groups = tab.subs
+        if not groups then
+            groups = { { items = tab.items } }
+        end
+        for gi = 1, #groups do
+            local groupItems = groups[gi].items
+            local show = v and active and ((not tab.subs) or gi == (tab.subIdx or 1))
+            for ii = 1, #groupItems do
+                local item = groupItems[ii]
+                if item.kind == "section" then
+                    item.text.Visible = show
+                elseif item.kind == "toggle" then
+                    item.box.Visible = show
+                    item.text.Visible = show
+                    if item.options then
+                        item.gearBg.Visible = show
+                        item.gearText.Visible = show
+                        local subShow = show and menu.expanded == item
+                        item.panel.Visible = subShow
+                        for oi = 1, #item.options do
+                            local opt = item.options[oi]
+                            opt.box.Visible = subShow
+                            opt.text.Visible = subShow
+                            if opt.colorBtn then
+                                opt.colorBtn.Visible = subShow
+                            end
                         end
                     end
+                elseif item.kind == "slider" then
+                    item.text.Visible = show
+                    item.valueText.Visible = show
+                    item.track.Visible = show
+                    item.fill.Visible = show
+                elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" or item.kind == "playerrow" then
+                    item.text.Visible = show
+                    item.valueText.Visible = show
+                    item.arrow.Visible = show
+                elseif item.kind == "pager" then
+                    item.text.Visible = show
+                elseif item.kind == "openpick" then
+                    item.text.Visible = show
+                    item.hex.Visible = show
+                    item.swatch.Visible = show
                 end
-            elseif item.kind == "slider" then
-                item.text.Visible = show
-                item.valueText.Visible = show
-                item.track.Visible = show
-                item.fill.Visible = show
-            elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
-                item.text.Visible = show
-                item.valueText.Visible = show
-                item.arrow.Visible = show
-            elseif item.kind == "openpick" then
-                item.text.Visible = show
-                item.hex.Visible = show
-                item.swatch.Visible = show
             end
         end
     end
@@ -1863,10 +2229,12 @@ local function layoutPopup()
     local px = w.item.x
     local pw = w.item.w
     local ph = headerH + rowsOnPage * rowH + footerH
-    local py = w.item.y + w.item.h + math.floor(2 * S + 0.5)
+    local downY = w.item.downY or (w.item.y + w.item.h)
+    local upY = w.item.upY or w.item.y
+    local py = downY + math.floor(2 * S + 0.5)
     local menuBottom = menu.y + menu.h
     if py + ph > menuBottom then
-        py = w.item.y - ph - math.floor(2 * S + 0.5)
+        py = upY - ph - math.floor(2 * S + 0.5)
     end
     if py < 2 then
         py = 2
@@ -1975,12 +2343,7 @@ local function layoutMenu()
         vh = 240
     end
 
-    local S = tonumber(settings.uiScale) or 1
-    if S < 0.75 then
-        S = 0.75
-    elseif S > 2 then
-        S = 2
-    end
+    local S = 1
     local maxS = math.min((vw - 16) / BASE_W, (vh - 16) / BASE_H)
     if maxS > 0.5 and S > maxS then
         S = maxS
@@ -2067,6 +2430,34 @@ local function layoutMenu()
     local cw = mw - sidebarW - math.floor(28 * S + 0.5)
     local cy = my + titleH + math.floor(10 * S + 0.5)
 
+    if active.subs then
+        local subH = math.max(18, math.floor(22 * S + 0.5))
+        local subGap = math.floor(6 * S + 0.5)
+        local minW = math.floor(50 * S + 0.5)
+        local sx = cx
+        for si = 1, #active.subs do
+            local sub = active.subs[si]
+            local tw = measureText(sub.name, 12, true, S)
+            local sw = math.floor(tw + 16 * S + 0.5)
+            if sw < minW then
+                sw = minW
+            end
+            if sw > cw then
+                sw = cw
+            end
+            sub.x = sx
+            sub.y = cy
+            sub.w = sw
+            sub.h = subH
+            sub.bg.Position = Vector2.new(sx, cy)
+            sub.bg.Size = Vector2.new(sw, subH)
+            sub.text.Center = true
+            sub.text.Position = Vector2.new(sx + math.floor(sw / 2 + 0.5), cy + math.floor((subH - 12 * S) / 2 + 3 * S + 0.5))
+            sx = sx + sw + subGap
+        end
+        cy = cy + subH + math.floor(8 * S + 0.5)
+    end
+
     for i = 1, #active.items do
         local item = active.items[i]
         item.x = cx
@@ -2095,8 +2486,8 @@ local function layoutMenu()
                 item.gearText.Position = Vector2.new(gx + math.floor(gs * 0.2), gy + math.floor(gs * 0.18))
                 item.gearX, item.gearY, item.gearW, item.gearH = gx, gy, gs, gs
                 if menu.expanded == item then
-                    local optH = math.max(16, math.floor(20 * S + 0.5))
-                    local pH = #item.options * optH + math.floor(8 * S + 0.5)
+                    local optH = math.max(18, math.floor(24 * S + 0.5))
+                    local pH = #item.options * optH + math.floor(10 * S + 0.5)
                     item.h = rowH + pH + rowGap
                     item.panel.Position = Vector2.new(cx, cy + rowH + math.floor(2 * S + 0.5))
                     item.panel.Size = Vector2.new(cw, pH - math.floor(4 * S + 0.5))
@@ -2108,11 +2499,11 @@ local function layoutMenu()
                         opt.box.Position = Vector2.new(cx + cw - math.floor(14 * S + 0.5) - sCheck, ry + math.floor((optH - sCheck) / 2))
                         opt.box.Size = Vector2.new(sCheck, sCheck)
                         local textX = cx + math.floor(18 * S + 0.5)
-                        opt.text.Position = Vector2.new(textX, ry + math.floor(2 * S + 0.5))
+                        opt.text.Position = Vector2.new(textX, ry + math.floor((optH - 12 * S) / 2))
                         if opt.colorBtn then
-                            local swSize = math.max(8, math.floor(12 * S + 0.5))
+                            local swSize = math.max(8, math.floor(13 * S + 0.5))
                             local labelW = measureText(opt.label, 12, false, S)
-                            local swX = textX + labelW + math.floor(10 * S + 0.5)
+                            local swX = textX + labelW + math.floor(8 * S + 0.5)
                             opt.colorBtn.Position = Vector2.new(swX, ry + math.floor((optH - swSize) / 2))
                             opt.colorBtn.Size = Vector2.new(swSize, swSize)
                             opt.cbx = swX - math.floor(4 * S + 0.5)
@@ -2136,17 +2527,21 @@ local function layoutMenu()
             item.track.Size = Vector2.new(cw, trackH)
             item.fill.Position = Vector2.new(cx, ty)
             item.trackH = trackH
-        elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
+        elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" or item.kind == "playerrow" then
             item.text.Position = Vector2.new(cx, cy + small)
             local reserve = "99 selected"
             if item.kind == "choice" then
-                reserve = "200%"
+                reserve = "Toggle"
+            elseif item.kind == "playerrow" then
+                reserve = "High priority"
             elseif item.kind == "keybind" then
                 reserve = "Press a key..."
             end
             local valW = measureText(reserve, 12, false, S)
             item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(24 * S + 0.5), cy + small)
             item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
+        elseif item.kind == "pager" then
+            item.text.Position = Vector2.new(cx, cy + small)
         elseif item.kind == "openpick" then
             item.text.Position = Vector2.new(cx, cy + small)
             local sw = math.max(8, math.floor(16 * S + 0.5))
@@ -2183,6 +2578,19 @@ local function refreshWidgets()
             tab.bg.Color = active and COL.hover or COL.sidebar
             tab.text.Color = active and COL.text or COL.muted
             tab.text.Font = active and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+        end
+        if tab.subs then
+            for si = 1, #tab.subs do
+                local sub = tab.subs[si]
+                local on = si == (tab.subIdx or 1)
+                if sub.active ~= on or sub.drawnScale ~= S then
+                    sub.active = on
+                    sub.drawnScale = S
+                    sub.bg.Color = on and COL.hover or COL.track
+                    sub.text.Color = on and COL.text or COL.muted
+                    sub.text.Font = on and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+                end
+            end
         end
     end
 
@@ -2272,8 +2680,16 @@ local function refreshWidgets()
                 item.arrow.Text = arrow
             end
         elseif item.kind == "choice" then
-            local value = tonumber(settings[item.key]) or 1
-            local text = tostring(math.floor(value * 100 + 0.5)) .. "%"
+            local value = settings[item.key]
+            local text = item.options[1] or ""
+            if item.values then
+                for oi = 1, #item.options do
+                    if item.values[oi] == value then
+                        text = item.options[oi]
+                        break
+                    end
+                end
+            end
             if item.valueLabel ~= text then
                 item.valueLabel = text
                 item.valueText.Text = text
@@ -2286,20 +2702,71 @@ local function refreshWidgets()
             end
         elseif item.kind == "keybind" then
             local text
-            if menu.capturing then
+            local captureKey = menu.captureKey or "menuKey"
+            if menu.capturing and captureKey == item.key then
                 text = menu.captureMsg or "Press a key..."
             else
-                text = keyName(settings.menuKey)
+                text = keyName(settings[item.key] or 0)
             end
             if item.valueLabel ~= text then
                 item.valueLabel = text
                 item.valueText.Text = text
             end
+        elseif item.kind == "playerrow" then
+            collectPlayerListRoster()
+            local idx = (plist.page - 1) * plist.slots + (item.slot or 0)
+            local nm = plist.roster[idx]
+            local text = ""
+            local valueText = ""
+            local valueColor = COL.muted
+            local colKey = "none"
+            local tag = "none"
+            item.playerName = nm
+            if nm then
+                text = nm
+                tag = getPlayerTag(nm) or "none"
+                valueText = TAG.labels[tag] or "None"
+                local tc, tkey = tagStyle(tag)
+                if tc then
+                    valueColor = tc
+                    colKey = tkey
+                end
+            end
+            if item.nameLabel ~= text then
+                item.nameLabel = text
+                item.text.Text = text
+            end
+            if item.valueLabel ~= valueText then
+                item.valueLabel = valueText
+                item.valueText.Text = valueText
+            end
+            if item.valueColKey ~= colKey then
+                item.valueColKey = colKey
+                item.valueText.Color = valueColor
+            end
+        elseif item.kind == "pager" then
+            collectPlayerListRoster()
+            local text = "Page " .. tostring(plist.page) .. "/" .. tostring(plist.pages)
+            if plist.pages > 1 then
+                text = text .. "  (click to switch)"
+            end
+            if item.pageLabel ~= text then
+                item.pageLabel = text
+                item.text.Text = text
+            end
+            local pk = tostring(plist.pages > 1)
+            if item.pageColorKey ~= pk then
+                item.pageColorKey = pk
+                item.text.Color = plist.pages > 1 and COL.text or COL.muted
+            end
         elseif item.kind == "openpick" then
-            if item.swatchAccent ~= accKey then
-                item.swatchAccent = accKey
-                item.swatch.Color = COL.accent
-                local hex = "#" .. string.upper(string.format("%02x%02x%02x", ar2, ag2, ab2))
+            local dr, dg, db = item.dr or 64, item.dg or 124, item.db or 190
+            local cr, cg, cb = parseHexColor(settings[item.key], dr, dg, db)
+            local colorKey = cr .. "," .. cg .. "," .. cb
+            if item.swatchAccent ~= colorKey then
+                item.swatchAccent = colorKey
+                item.swatch.Color = Color3.fromRGB(cr, cg, cb)
+                local hex = "#" .. string.upper(string.format("%02x%02x%02x", cr, cg, cb))
                 if item.hexText ~= hex then
                     item.hexText = hex
                     item.hex.Text = hex
@@ -2329,6 +2796,398 @@ local function refreshWidgets()
         end
     else
         picker.lastKey = nil
+    end
+end
+
+local SCOREBOARD_MAX_ROWS = 24
+
+local sbd = {
+    open = false,
+    keyDown = false,
+    visible = false,
+    lastUpdate = 0,
+    rows = {},
+    static = {},
+}
+
+local function sbdRect(color, z)
+    local s = dnew("Square")
+    if not s then
+        return nil
+    end
+    s.Filled = true
+    s.Color = color
+    s.Outline = false
+    s.Transparency = 1 -- Matcha: 1 = opaque
+    s.Visible = false
+    s.ZIndex = z or 6
+    return s
+end
+
+local function sbdText(text, size, color, bold, z)
+    local t = dnew("Text")
+    if not t then
+        return nil
+    end
+    t.Text = text
+    t.Size = size
+    t.Color = color
+    t.Font = bold and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+    t.Outline = false
+    t.Center = false
+    t.Visible = false
+    t.ZIndex = z or 9
+    return t
+end
+
+local sbdBg = sbdRect(Color3.fromRGB(8, 8, 12), 6)
+if sbdBg then
+    sbdBg.Transparency = 0.45
+end
+local sbdColBg = sbdRect(Color3.fromRGB(24, 24, 32), 7)
+local sbdCount = sbdText("", 11, Color3.fromRGB(190, 190, 204), false, 9)
+local sbdColName = sbdText("PLAYER", 11, Color3.fromRGB(165, 165, 178), true, 9)
+local sbdColHp = sbdText("HEALTH", 11, Color3.fromRGB(165, 165, 178), true, 9)
+if sbdColHp then
+    sbdColHp.Center = true
+end
+local sbdFooter = sbdText("", 11, Color3.fromRGB(175, 175, 188), false, 9)
+
+sbd.static = {
+    sbdBg, sbdColBg, sbdCount,
+    sbdColName, sbdColHp, sbdFooter,
+}
+
+for i = 1, SCOREBOARD_MAX_ROWS do
+    local row = {
+        bg = sbdRect(Color3.fromRGB(20, 20, 27), 7),
+        strip = sbdRect(Color3.fromRGB(255, 140, 66), 8),
+        name = sbdText("", 13, Color3.fromRGB(235, 235, 242), false, 9),
+        hpText = sbdText("", 12, Color3.fromRGB(120, 225, 120), false, 9),
+        hpBg = sbdRect(Color3.fromRGB(45, 45, 56), 8),
+        hpFill = sbdRect(Color3.fromRGB(120, 225, 120), 9),
+    }
+    if row.hpText then
+        row.hpText.Center = true
+    end
+    if row.bg then
+        row.bg.Transparency = 0.42
+    end
+    sbd.rows[i] = row
+end
+
+local function hideScoreboard()
+    if not sbd.visible then
+        return
+    end
+    sbd.visible = false
+    for i = 1, #sbd.static do
+        local obj = sbd.static[i]
+        if obj and obj.Visible then
+            obj.Visible = false
+        end
+    end
+    for i = 1, #sbd.rows do
+        local row = sbd.rows[i]
+        if row.bg then row.bg.Visible = false end
+        if row.strip then row.strip.Visible = false end
+        if row.name then row.name.Visible = false end
+        if row.hpText then row.hpText.Visible = false end
+        if row.hpBg then row.hpBg.Visible = false end
+        if row.hpFill then row.hpFill.Visible = false end
+    end
+end
+
+local function collectScoreboardEntries()
+    refreshUserIdNames()
+    local entries = {}
+    if not charactersFolder or not charactersFolder.Parent then
+        return entries
+    end
+    local myChar = player and player.Character
+    local kids = charactersFolder:GetChildren()
+    for i = 1, #kids do
+        local model = kids[i]
+        local okName, mname = pcall(function()
+            return model.Name
+        end)
+        if okName and type(mname) == "string" and mname ~= "" then
+            local isLocal = (model == myChar) or (localName ~= nil and mname == localName)
+            if (not isLocal) or settings.scoreboardLocal == true then
+                local hum = nil
+                local okHum, h = pcall(function()
+                    return model:FindFirstChild("Humanoid")
+                end)
+                if okHum then
+                    hum = h
+                end
+                local hp = nil
+                local maxHp = nil
+                if hum then
+                    local ok1, hv = pcall(function()
+                        return hum.Health
+                    end)
+                    if ok1 and type(hv) == "number" then
+                        hp = hv
+                    end
+                    local ok2, mhv = pcall(function()
+                        return hum.MaxHealth
+                    end)
+                    if ok2 and type(mhv) == "number" then
+                        maxHp = mhv
+                    end
+                end
+                local lbl = characterLabel(model)
+                entries[#entries + 1] = {
+                    name = lbl,
+                    tag = getPlayerTag(lbl),
+                    localPlayer = isLocal,
+                    hp = hp,
+                    maxHp = maxHp,
+                }
+            end
+        end
+    end
+    table.sort(entries, function(a, b)
+        if a.localPlayer ~= b.localPlayer then
+            return a.localPlayer
+        end
+        return string.lower(a.name) < string.lower(b.name)
+    end)
+    return entries
+end
+
+local function renderScoreboard(now)
+    if settings.scoreboard ~= true then
+        sbd.open = false
+        hideScoreboard()
+        return
+    end
+    if not sbd.open then
+        hideScoreboard()
+        return
+    end
+    if sbd.visible and now - sbd.lastUpdate < 0.1 then
+        return
+    end
+    sbd.lastUpdate = now
+
+    local vw, vh = viewX, viewY
+    if not vw or not vh or vw < 120 or vh < 120 then
+        hideScoreboard()
+        return
+    end
+
+    local entries = collectScoreboardEntries()
+    local count = #entries
+
+    local W = math.min(540, math.floor(vw - 40 + 0.5))
+    if W < 280 then
+        W = math.max(200, math.floor(vw - 16 + 0.5))
+    end
+    if W < 200 then
+        W = 200
+    end
+    local pad = 16
+    local titleH = 16
+    local colH = 24
+    local rowH = 26
+    local extraH = (count == 0) and 24 or 0
+    local maxH = vh - 24
+    if maxH < 180 then
+        maxH = vh - 8
+    end
+
+    local shown = count
+    if shown > SCOREBOARD_MAX_ROWS then
+        shown = SCOREBOARD_MAX_ROWS
+    end
+    local avail = maxH - titleH - colH - 10 - extraH
+    if shown > 0 and shown * 16 > avail then
+        shown = math.max(1, math.floor(avail / 16))
+    end
+    if count > shown then
+        extraH = 24
+        avail = maxH - titleH - colH - 10 - extraH
+        if shown > 0 and shown * 16 > avail then
+            shown = math.max(1, math.floor(avail / 16))
+        end
+    end
+    if shown > 0 and shown * rowH > avail then
+        rowH = math.max(14, math.floor(avail / shown))
+    end
+
+    local H = titleH + colH + shown * rowH + 10 + extraH
+    if H > maxH then
+        H = maxH
+    end
+    local x = math.floor((vw - W) / 2 + 0.5)
+    local y = math.floor((vh - H) / 2 + 0.5)
+
+    local lr, lg, lb = parseHexColor(settings.colorScoreboardLocal, 255, 140, 66)
+    local localColor = Color3.fromRGB(lr, lg, lb)
+    local otherNameColor = Color3.fromRGB(235, 235, 242)
+
+    sbd.visible = true
+    if sbdBg then
+        sbdBg.Position = Vector2.new(x, y)
+        sbdBg.Size = Vector2.new(W, H)
+        sbdBg.Visible = true
+    end
+    if sbdColBg then
+        sbdColBg.Position = Vector2.new(x, y + titleH)
+        sbdColBg.Size = Vector2.new(W, colH)
+        sbdColBg.Visible = true
+    end
+    if sbdCount then
+        local countText = tostring(count) .. (count == 1 and " player" or " players")
+        sbdCount.Text = countText
+        local cw = measureText(countText, 11, false, 1)
+        sbdCount.Position = Vector2.new(math.floor(x + W - pad - cw + 0.5), y + 2)
+        sbdCount.Visible = true
+    end
+    if sbdColName then
+        sbdColName.Position = Vector2.new(x + pad + 2, y + titleH + 6)
+        sbdColName.Visible = true
+    end
+
+    local rightEdge = x + W - pad
+    local hpTextW = 76
+    local hpTextCx = rightEdge - math.floor(hpTextW * 0.5)
+    local barW = math.min(160, math.max(70, math.floor((W - 260) * 0.65 + 0.5)))
+    local barX = rightEdge - hpTextW - 8 - barW
+    if sbdColHp then
+        sbdColHp.Position = Vector2.new(hpTextCx, y + titleH + 8)
+        sbdColHp.Visible = true
+    end
+
+    local rowY = y + titleH + colH
+    local nameSize = rowH >= 24 and 13 or 12
+    local hpSize = rowH >= 24 and 12 or 11
+    local barH = 6
+    if rowH < 20 then
+        barH = 4
+    end
+
+    for i = 1, SCOREBOARD_MAX_ROWS do
+        local row = sbd.rows[i]
+        if i <= shown then
+            local e = entries[i]
+            local ry = rowY + (i - 1) * rowH
+            local isLocal = e.localPlayer
+            local tagCol = nil
+            if not isLocal then
+                tagCol = tagStyle(e.tag)
+            end
+            local nameColor = otherNameColor
+            local nameKey = "other"
+            if isLocal then
+                nameColor = localColor
+                nameKey = "local:" .. tostring(settings.colorScoreboardLocal)
+            elseif tagCol then
+                nameColor = tagCol
+            end
+
+            if row.bg then
+                row.bg.Position = Vector2.new(x + 8, ry + 1)
+                row.bg.Size = Vector2.new(W - 16, rowH - 2)
+                row.bg.Color = (i % 2 == 0) and Color3.fromRGB(25, 25, 34) or Color3.fromRGB(19, 19, 26)
+                row.bg.Visible = true
+            end
+            if row.strip then
+                if isLocal then
+                    row.strip.Color = localColor
+                    row.strip.Position = Vector2.new(x + 10, ry + 3)
+                    row.strip.Size = Vector2.new(3, math.max(4, rowH - 6))
+                    row.strip.Visible = true
+                else
+                    row.strip.Visible = false
+                end
+            end
+            if row.name then
+                row.name.Text = e.name
+                row.name.Size = nameSize
+                row.name.Font = isLocal and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+                row.name.Color = nameColor
+                row.name.Position = Vector2.new(x + pad + 2, ry + math.floor((rowH - nameSize) / 2))
+                row.name.Visible = true
+            end
+
+            local hasHp = e.hp ~= nil and e.maxHp ~= nil and e.maxHp > 0
+            local ratio = 0
+            if hasHp then
+                ratio = e.hp / e.maxHp
+                if ratio < 0 then
+                    ratio = 0
+                elseif ratio > 1 then
+                    ratio = 1
+                end
+            end
+            local hpColor
+            if isLocal then
+                hpColor = localColor
+            elseif tagCol then
+                hpColor = tagCol
+            elseif ratio > 0.5 then
+                hpColor = Color3.fromRGB(120, 225, 120)
+            elseif ratio > 0.25 then
+                hpColor = Color3.fromRGB(255, 205, 90)
+            else
+                hpColor = Color3.fromRGB(255, 90, 90)
+            end
+
+            if row.hpText then
+                if hasHp then
+                    row.hpText.Text = tostring(math.floor(math.max(0, e.hp) + 0.5)) .. " HP"
+                else
+                    row.hpText.Text = "--"
+                end
+                row.hpText.Size = hpSize
+                row.hpText.Color = hpColor
+                row.hpText.Position = Vector2.new(hpTextCx, ry + math.floor((rowH - hpSize) / 2))
+                row.hpText.Visible = true
+            end
+            if row.hpBg then
+                row.hpBg.Position = Vector2.new(barX, ry + math.floor((rowH - barH) / 2))
+                row.hpBg.Size = Vector2.new(barW, barH)
+                row.hpBg.Visible = true
+            end
+            if row.hpFill then
+                local fillW = math.floor(barW * ratio + 0.5)
+                if fillW < 0 then
+                    fillW = 0
+                elseif fillW > barW then
+                    fillW = barW
+                end
+                row.hpFill.Position = Vector2.new(barX, ry + math.floor((rowH - barH) / 2))
+                row.hpFill.Size = Vector2.new(fillW, barH)
+                row.hpFill.Color = hpColor
+                row.hpFill.Visible = hasHp and fillW > 0
+            end
+        else
+            if row.bg then row.bg.Visible = false end
+            if row.strip then row.strip.Visible = false end
+            if row.name then row.name.Visible = false end
+            if row.hpText then row.hpText.Visible = false end
+            if row.hpBg then row.hpBg.Visible = false end
+            if row.hpFill then row.hpFill.Visible = false end
+        end
+    end
+
+    if sbdFooter then
+        local footerText = nil
+        if count == 0 then
+            footerText = "No players on the map"
+        elseif count > shown then
+            footerText = "+" .. tostring(count - shown) .. " more"
+        end
+        if footerText then
+            sbdFooter.Text = footerText
+            sbdFooter.Position = Vector2.new(x + pad + 2, rowY + shown * rowH + 5)
+            sbdFooter.Visible = true
+        else
+            sbdFooter.Visible = false
+        end
     end
 end
 
@@ -2376,14 +3235,26 @@ local function openPopup(item)
 end
 
 local function openChoice(item)
-    local current = tonumber(settings[item.key]) or item.values[1]
+    local current = settings[item.key]
     local idx = 1
-    local best = math.huge
-    for i = 1, #item.values do
-        local d = math.abs(item.values[i] - current)
-        if d < best then
-            best = d
-            idx = i
+    if item.values then
+        local found = false
+        for i = 1, #item.values do
+            if item.values[i] == current then
+                idx = i
+                found = true
+                break
+            end
+        end
+        if not found and type(current) == "number" then
+            local best = math.huge
+            for i = 1, #item.values do
+                local d = math.abs(item.values[i] - current)
+                if d < best then
+                    best = d
+                    idx = i
+                end
+            end
         end
     end
     local selected = {}
@@ -2403,12 +3274,39 @@ local function openChoice(item)
     refreshWidgets()
 end
 
+local function openTagChoice(item)
+    local nm = item.playerName
+    if not nm then
+        return
+    end
+    local current = getPlayerTag(nm) or "none"
+    local selected = {}
+    selected[TAG.labels[current] or "None"] = true
+    menu.openPopup = {
+        item = item,
+        label = nm,
+        options = TAG.options,
+        selected = selected,
+        values = TAG.values,
+        choice = true,
+        tagName = nm,
+    }
+    menu.popupPage = 1
+    applyVisibility()
+    layoutPopup()
+    refreshWidgets()
+end
+
 local function applyChoice(w, label)
     local values = w.values
     for i = 1, #w.options do
         if w.options[i] == label then
-            settings[w.key] = values[i]
-            settingsDirty = true
+            if w.tagName then
+                setPlayerTag(w.tagName, values[i])
+            else
+                settings[w.key] = values[i]
+                settingsDirty = true
+            end
             break
         end
     end
@@ -2458,8 +3356,9 @@ local function updatePickerFromMouse(mx)
     end
 end
 
-local function startCapture()
+local function startCapture(key)
     menu.capturing = true
+    menu.captureKey = key or "menuKey"
     menu.captureIgnore = {}
     menu.captureMsg = "Press a key..."
     for i = 1, #CAPTURE_KEYS do
@@ -2481,6 +3380,7 @@ local function pollCapture(focused)
         ignore = {}
         menu.captureIgnore = ignore
     end
+    local targetKey = menu.captureKey or "menuKey"
     for i = 1, #CAPTURE_KEYS do
         local vk = CAPTURE_KEYS[i]
         local down = iskeypressed(vk) and true or false
@@ -2489,22 +3389,25 @@ local function pollCapture(focused)
                 if vk == 0x1B then
                     menu.capturing = false
                     menu.captureMsg = nil
+                    menu.captureKey = nil
                     layoutMenu()
                     refreshWidgets()
                     return
-                elseif not BLOCKED_KEYS[vk] then
-                    settings.menuKey = vk
+                elseif targetKey ~= "menuKey" or not BLOCKED_KEYS[vk] then
+                    settings[targetKey] = vk
                     settingsDirty = true
                     saveSettings()
                     menu.capturing = false
                     menu.captureMsg = nil
+                    menu.captureKey = nil
                     menu.justBound = true
                     menu.keyDown = true
+                    sbd.keyDown = true
                     layoutMenu()
                     refreshWidgets()
                     return
                 end
-                -- Reserved keys are ignored silently: waiting for a valid key.
+                -- Reserved menu keys are ignored silently: waiting for a valid key.
             end
         elseif ignore[vk] then
             ignore[vk] = nil
@@ -2647,6 +3550,26 @@ local function menuFrame(mx, my, pressed)
         end
 
         local tab = uiTabs[menu.tab]
+        if tab.subs then
+            for si = 1, #tab.subs do
+                local sub = tab.subs[si]
+                if inside(mx, my, sub.x, sub.y, sub.w, sub.h) then
+                    if tab.subIdx ~= si then
+                        tab.subIdx = si
+                        tab.items = tab.subs[si].items
+                        menu.openPopup = nil
+                        menu.picker = nil
+                        menu.expanded = nil
+                        applyVisibility()
+                        layoutMenu()
+                        refreshWidgets()
+                    end
+                    return
+                end
+            end
+        end
+
+        local tab = uiTabs[menu.tab]
         for i = 1, #tab.items do
             local item = tab.items[i]
             if item.kind ~= "section" then
@@ -2669,9 +3592,11 @@ local function menuFrame(mx, my, pressed)
                                 key = opt.colorKey,
                                 label = opt.label .. " Color",
                                 x = item.x,
-                                y = opt.cby,
-                                h = opt.cbh,
+                                y = item.y,
+                                h = item.h,
                                 w = item.w,
+                                downY = item.y + item.h,
+                                upY = item.y,
                             })
                             return
                         end
@@ -2691,9 +3616,17 @@ local function menuFrame(mx, my, pressed)
                     elseif item.kind == "choice" then
                         openChoice(item)
                     elseif item.kind == "keybind" then
-                        startCapture()
+                        startCapture(item.key or "menuKey")
                     elseif item.kind == "openpick" then
                         openPicker(item)
+                    elseif item.kind == "playerrow" then
+                        openTagChoice(item)
+                    elseif item.kind == "pager" then
+                        collectPlayerListRoster(true)
+                        if plist.pages > 1 then
+                            plist.page = plist.page % plist.pages + 1
+                            refreshWidgets()
+                        end
                     elseif item.kind == "slider" then
                         menu.activeSlider = item
                         setSliderFromMouse(item, mx)
@@ -2792,68 +3725,105 @@ STATE.conn = RunService.RenderStepped:Connect(function()
 
     refreshPlayerPos(now)
 
-    -- While the menu is open, mouse/clicks/drag are polled at ~120 Hz so the
-    -- window follows the cursor smoothly. When it is closed, only the toggle
-    -- key is sampled at ~30 Hz. Key capture scans the virtual keys at ~30 Hz.
+    -- Menu key, scoreboard key and key capture are sampled at ~30 Hz.
+    if now - lastInputAt >= TOGGLE_INTERVAL then
+        lastInputAt = now
+        local focused = isrbxactive() and true or false
+        local menuDown = false
+        local scoreDown = false
+        if focused then
+            menuDown = iskeypressed(settings.menuKey) and true or false
+            scoreDown = iskeypressed(settings.scoreboardKey) and true or false
+        end
+        if menu.capturing then
+            if focused and now - lastCaptureAt >= 0.03 then
+                lastCaptureAt = now
+                pollCapture(focused)
+            end
+            hoverRect.Visible = false
+        elseif menu.justBound then
+            menu.justBound = false
+            menu.keyDown = menuDown
+            sbd.keyDown = scoreDown
+        else
+            if focused and menuDown and not menu.keyDown then
+                if menu.visible then
+                    closeMenu()
+                else
+                    openMenu()
+                end
+            end
+            if settings.scoreboard ~= true then
+                sbd.open = false
+            elseif settings.scoreboardKeyMode == "hold" then
+                local holdOpen = focused and scoreDown
+                if sbd.open ~= holdOpen then
+                    sbd.open = holdOpen
+                    sbd.lastUpdate = 0
+                end
+            elseif focused and scoreDown and not sbd.keyDown then
+                sbd.open = not sbd.open
+                sbd.lastUpdate = 0
+            end
+            menu.keyDown = menuDown
+            sbd.keyDown = scoreDown
+        end
+    end
+
+    -- While the menu is open, mouse/clicks/drag are polled at ~120 Hz.
     local menuOpen = menu.visible or menu.capturing
     if menuOpen then
         if now - lastMenuAt >= MENU_INTERVAL then
             lastMenuAt = now
             local focused = isrbxactive() and true or false
-            local down = iskeypressed(settings.menuKey) and true or false
+            local mx, my = 0, 0
+            if mouse then
+                mx = mouse.X
+                my = mouse.Y
+            end
+            local pressed = ismouse1pressed() and true or false
             if menu.capturing then
-                if focused and now - lastCaptureAt >= 0.03 then
-                    lastCaptureAt = now
-                    pollCapture(focused)
-                end
-                menu.wasPressed = ismouse1pressed() and true or false
+                menu.wasPressed = pressed
                 hoverRect.Visible = false
             else
-                if menu.justBound then
-                    menu.keyDown = down
-                    menu.justBound = false
-                elseif focused and down and not menu.keyDown then
-                    closeMenu()
-                end
-                menu.keyDown = down
-
-                if menu.visible then
-                    local mx, my = 0, 0
-                    if mouse then
-                        mx = mouse.X
-                        my = mouse.Y
-                    end
-                    local pressed = ismouse1pressed() and true or false
-                    if focused then
-                        menuFrame(mx, my, pressed)
-                    else
-                        menu.wasPressed = pressed
-                        hoverRect.Visible = false
-                    end
+                if menu.visible and focused then
+                    menuFrame(mx, my, pressed)
+                else
+                    menu.wasPressed = pressed
+                    hoverRect.Visible = false
                 end
             end
-            refreshWidgets()
+            if menu.visible or menu.capturing then
+                refreshWidgets()
+            end
             if settingsDirty and now - lastSave >= 0.4 then
                 lastSave = now
                 saveSettings()
             end
         end
-    elseif now - lastInputAt >= TOGGLE_INTERVAL then
-        lastInputAt = now
-        local focused = isrbxactive() and true or false
-        local down = iskeypressed(settings.menuKey) and true or false
-        if focused and down and not menu.keyDown then
-            openMenu()
-            lastMenuAt = now
-        end
-        menu.keyDown = down
     end
 
-    if dirty or now - lastScan >= RESCAN_INTERVAL then
+    renderScoreboard(now)
+
+    -- Incremental world scan: a few loop iterations per frame, so enabling
+    -- Protection Signs / Raid Logger / Doors no longer freezes the overlay.
+    if scanCo then
+        stepScan()
+        if dirty then
+            scanCo = nil
+            buildTargets = nil
+            dirty = false
+            lastScan = now
+            charactersFolder = WORKSPACE:FindFirstChild("Characters")
+            startScan()
+            stepScan()
+        end
+    elseif dirty or now - lastScan >= RESCAN_INTERVAL then
         dirty = false
         lastScan = now
         charactersFolder = WORKSPACE:FindFirstChild("Characters")
-        pcall(rebuildTargets)
+        startScan()
+        stepScan()
     end
 
     if now - lastRenderAt >= RENDER_INTERVAL then
