@@ -47,14 +47,24 @@ local settings = {
     colorPlayerDistance = "ffd24d",
     menuKey = 0xA1,
     accent = "407cbe",
+    menuFont = "system",
     scoreboard = false,
     scoreboardKey = 0x09,
     scoreboardKeyMode = "toggle",
     scoreboardLocal = true,
     colorScoreboardLocal = "ff8c42",
+    lootColors = {},
+    lootHidden = {},
     playerList = {},
     colorWhitelist = "5fa8ff",
     colorHighPriority = "ff4d4d",
+    colorSoldier = "ff0000",
+    colorResStoneOre = "c8c8c8",
+    colorResIronOre = "c89632",
+    colorResSulfurOre = "ffff00",
+    colorResBarrel = "ff8c00",
+    colorResGoldenBerry = "ffcd28",
+    colorResGrass = "228b22",
 }
 
 local SAVE_FILE = "Catastrophia_saved_settings.txt"
@@ -178,6 +188,25 @@ local RESOURCE_COLORS = {
     ["Grass"] = Color3.fromRGB(34, 139, 34),
 }
 
+local RESOURCE_COLOR_KEYS = {
+    ["StoneOre"] = "colorResStoneOre",
+    ["IronOre"] = "colorResIronOre",
+    ["SulfurOre"] = "colorResSulfurOre",
+    ["Barrel"] = "colorResBarrel",
+    ["Golden berry"] = "colorResGoldenBerry",
+    ["Grass"] = "colorResGrass",
+}
+
+local function parseHexColor(hex, dr, dg, db)
+    if type(hex) == "string" then
+        local r, g, b = string.match(hex, "^(%x%x)(%x%x)(%x%x)$")
+        if r then
+            return tonumber(r, 16), tonumber(g, 16), tonumber(b, 16)
+        end
+    end
+    return dr or 255, dg or 255, db or 255
+end
+
 local USEFUL_ITEMS = {
     ["ChestStrong"] = Color3.fromRGB(255, 0, 0),
     ["ChestTrade"] = Color3.fromRGB(255, 0, 0),
@@ -205,22 +234,43 @@ local USEFUL_ITEMS = {
     ["ShotgunAmmo"] = Color3.fromRGB(255, 165, 0),
     ["MilitaryShirt"] = Color3.fromRGB(255, 165, 0),
     ["Iron"] = Color3.fromRGB(255, 0, 0),
-    ["Stone wall"] = Color3.fromRGB(255, 131, 244),
-    ["Stone doorway"] = Color3.fromRGB(255, 131, 244),
-    ["Stone ceiling"] = Color3.fromRGB(255, 131, 244),
-    ["Stone window"] = Color3.fromRGB(255, 131, 244),
     ["Foundation"] = Color3.fromRGB(255, 131, 244),
-    ["Wooden door"] = Color3.fromRGB(255, 131, 244),
+    ["Door"] = Color3.fromRGB(255, 131, 244),
+    ["Doorway"] = Color3.fromRGB(255, 131, 244),
+    ["Wall"] = Color3.fromRGB(255, 131, 244),
+    ["Window"] = Color3.fromRGB(255, 131, 244),
+    ["Ceiling"] = Color3.fromRGB(255, 131, 244),
+    ["StoneWall"] = Color3.fromRGB(255, 131, 244),
+    ["StoneDoorway"] = Color3.fromRGB(255, 131, 244),
+    ["StoneCeiling"] = Color3.fromRGB(255, 131, 244),
+    ["StoneWindow"] = Color3.fromRGB(255, 131, 244),
     ["DarekMaly"] = Color3.fromRGB(110, 225, 140),
     ["DarekStredni"] = Color3.fromRGB(255, 215, 95),
     ["DarekVelky"] = Color3.fromRGB(255, 70, 70),
+    ["Stone"] = Color3.fromRGB(160, 160, 165),
+    ["Wood"] = Color3.fromRGB(170, 120, 70),
+    ["IronOre"] = Color3.fromRGB(200, 150, 50),
+    ["SulfurOre"] = Color3.fromRGB(255, 255, 0),
+    ["XmasShirt"] = Color3.fromRGB(220, 50, 50),
+    ["XmasPants"] = Color3.fromRGB(50, 170, 80),
+    ["Snowball"] = Color3.fromRGB(200, 230, 255),
+    ["XmasLights"] = Color3.fromRGB(255, 200, 80),
+    ["Seeds"] = Color3.fromRGB(210, 180, 100),
+    ["Gingerbread"] = Color3.fromRGB(190, 120, 70),
+    ["Grass"] = Color3.fromRGB(34, 139, 34),
 }
 
--- Winter event gifts: display names for the Loot folder.
+-- Display names for the Loot folder: event gifts + wooden building pieces
+-- (items named without a material prefix are the wooden variants).
 local LOOT_DISPLAY = {
     ["DarekMaly"] = "Small Gift",
     ["DarekStredni"] = "Medium Gift",
     ["DarekVelky"] = "Big Gift",
+    ["Door"] = "WoodenDoor",
+    ["Doorway"] = "WoodenDoorway",
+    ["Wall"] = "WoodenWall",
+    ["Window"] = "WoodenWindow",
+    ["Ceiling"] = "WoodenCeiling",
 }
 
 local CHEST_COLORS = {
@@ -235,10 +285,66 @@ local DOOR_COLORS = {
     ["MetalDoor"] = Color3.fromRGB(200, 200, 255),
 }
 
-local IGNORED_ITEMS = {
-    ["Rock"] = true,
-    ["Torch"] = true,
+-- Category list for the Loot types window. Order here = order in the window.
+-- Add new loot item names to the matching category below.
+local LOOT_CATEGORIES = {
+    {
+        name = "Tools",
+        items = {
+            "Rock", "Torch", "RepairHammer", "BoxLabel", "StoneAxe", "StonePickAxe",
+            "IronAxe", "IronPickAxe", "Binocular", "Ladder", "TripBomb", "Lock",
+        },
+    },
+    {
+        name = "Building",
+        items = {
+            "Foundation", "Stairs", "Door", "MetalDoor", "Wall", "Window", "Doorway", "Ceiling",
+            "StoneWall", "StoneWindow", "StoneDoorway", "StoneCeiling", "Ramp", "Roof", "Fence", "StoneFence",
+        },
+    },
+    {
+        name = "Items",
+        items = {
+            "Campfire", "Furnace", "SleepingBag", "ProtectingSign",
+            "ChestSmall", "ChestLarge", "ChestPrivate", "ChestStrong", "ChestTrade",
+            "Planter", "RaidLogger", "Clock", "Lantern", "Mirror",
+        },
+    },
+    {
+        name = "Materials",
+        items = {
+            "Cloth", "String", "Bandage", "Medkit", "Gunpowder", "Iron", "Sulfur",
+            "Stone", "Wood", "IronOre", "SulfurOre", "Grass",
+        },
+    },
+    {
+        name = "Clothing",
+        items = {
+            "RaggedShirt", "RaggedPants", "MilitaryShirt", "MilitaryPants",
+            "KevlarShirt", "KevlarPants", "PajamaShirt", "PajamaPants",
+            "XmasShirt", "XmasPants",
+        },
+    },
+    {
+        name = "Weapons",
+        items = {
+            "Bow", "Arrow", "Crossbow", "Bolt", "Revolver", "PistolAmmo",
+            "Shotgun", "ShotgunAmmo", "SubmachineGun", "SmgAmmo", "AssaultRifle", "RifleAmmo",
+            "Grenade", "Dynamite",
+        },
+    },
+    {
+        name = "Other",
+        items = {
+            "WaterBottle", "Steak", "Ectoplasm", "CrateKey",
+            "Snowball", "XmasLights", "Seeds",
+            "DarekMaly", "DarekStredni", "DarekVelky",
+            "Gingerbread",
+        },
+    },
 }
+
+local IGNORED_ITEMS = {}
 
 local WORKSPACE = game.Workspace
 local player = game.Players.LocalPlayer
@@ -642,24 +748,177 @@ local function getItemColor(itemName)
     return color
 end
 
+-- ------------------------------------------------------------
+-- Loot types: per-item Show/Hide and custom color.
+-- Runtime maps live in `loot`; persisted as settings.lootHidden (names)
+-- and settings.lootColors ("name=hex").
+-- ------------------------------------------------------------
+local loot = {
+    groups = {},
+    roster = {},
+    pages = 1,
+    hidden = {},
+    colors = {},
+    ccache = {},
+    open = false,
+    win = nil,
+}
+
+function loot.loadState()
+    loot.hidden = {}
+    loot.colors = {}
+    local rh = settings.lootHidden
+    if type(rh) == "table" then
+        for i = 1, #rh do
+            local nm = tostring(rh[i])
+            if nm ~= "" then
+                loot.hidden[nm] = true
+            end
+        end
+    end
+    local rc = settings.lootColors
+    if type(rc) == "table" then
+        for i = 1, #rc do
+            local nm, hex = string.match(tostring(rc[i]), "^(.-)=(%x%x%x%x%x%x)$")
+            if nm and nm ~= "" and hex then
+                loot.colors[nm] = hex
+            end
+        end
+    end
+    loot.buildRoster()
+end
+
+function loot.saveState()
+    local h = {}
+    for nm in pairs(loot.hidden) do
+        h[#h + 1] = nm
+    end
+    table.sort(h)
+    settings.lootHidden = h
+    local c = {}
+    for nm, hex in pairs(loot.colors) do
+        c[#c + 1] = nm .. "=" .. hex
+    end
+    table.sort(c)
+    settings.lootColors = c
+    settingsDirty = true
+end
+
+function loot.colorFor(name)
+    local hex = loot.colors[name]
+    local key = name .. "|" .. tostring(hex)
+    local c = loot.ccache[key]
+    if c then
+        return c
+    end
+    if type(hex) == "string" then
+        local r, g, b = string.match(hex, "^(%x%x)(%x%x)(%x%x)$")
+        if r then
+            c = Color3.fromRGB(tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
+        end
+    end
+    if not c then
+        c = getItemColor(name)
+    end
+    loot.ccache[key] = c
+    return c
+end
+
+function loot.buildRoster()
+    local seen = {}
+    local groups = {}
+    local flat = {}
+    local other = nil
+    local function addTo(group, nm)
+        if type(nm) ~= "string" or nm == "" or IGNORED_ITEMS[nm] or seen[nm] then
+            return
+        end
+        seen[nm] = true
+        group.items[#group.items + 1] = nm
+        flat[#flat + 1] = nm
+    end
+    -- Static, category-sorted list. The window never rebuilds while playing;
+    -- add new names to LOOT_CATEGORIES above.
+    for ci = 1, #LOOT_CATEGORIES do
+        local cat = LOOT_CATEGORIES[ci]
+        local g = { name = cat.name, items = {} }
+        for ii = 1, #cat.items do
+            addTo(g, cat.items[ii])
+        end
+        if #g.items > 0 then
+            groups[#groups + 1] = g
+            if cat.name == "Other" then
+                other = g
+            end
+        end
+    end
+    -- Keep saved custom colors / hidden names even if they are not in a category.
+    local extras = {}
+    for nm in pairs(loot.colors) do
+        if not seen[nm] then
+            extras[#extras + 1] = nm
+        end
+    end
+    for nm in pairs(loot.hidden) do
+        if not seen[nm] then
+            extras[#extras + 1] = nm
+        end
+    end
+    if #extras > 0 then
+        table.sort(extras)
+        if not other then
+            other = { name = "Other", items = {} }
+            groups[#groups + 1] = other
+        end
+        for i = 1, #extras do
+            addTo(other, extras[i])
+        end
+    end
+    loot.groups = groups
+    loot.roster = flat
+    loot.pages = 1
+end
+
+loot.loadState()
+
 local resourceColorCache = {}
 
 local function getResourceColor(resourceName)
-    local cached = resourceColorCache[resourceName]
-    if cached then
-        return cached
-    end
-    local color = RESOURCE_COLORS[resourceName]
-    if not color then
-        for key, value in pairs(RESOURCE_COLORS) do
+    local setKey = RESOURCE_COLOR_KEYS[resourceName]
+    if not setKey then
+        for key, sk in pairs(RESOURCE_COLOR_KEYS) do
             if string.find(resourceName, key, 1, true) then
-                color = value
+                setKey = sk
                 break
             end
         end
     end
-    color = color or Color3.fromRGB(255, 255, 255)
-    resourceColorCache[resourceName] = color
+    local hex = setKey and tostring(settings[setKey] or "") or ""
+    local cacheKey = resourceName .. "|" .. hex
+    local cached = resourceColorCache[cacheKey]
+    if cached then
+        return cached
+    end
+    local base = RESOURCE_COLORS[resourceName]
+    if not base then
+        for key, value in pairs(RESOURCE_COLORS) do
+            if string.find(resourceName, key, 1, true) then
+                base = value
+                break
+            end
+        end
+    end
+    local r, g, b = 255, 255, 255
+    if base then
+        r = math.floor(base.R * 255 + 0.5)
+        g = math.floor(base.G * 255 + 0.5)
+        b = math.floor(base.B * 255 + 0.5)
+    end
+    if setKey then
+        r, g, b = parseHexColor(hex, r, g, b)
+    end
+    local color = Color3.fromRGB(r, g, b)
+    resourceColorCache[cacheKey] = color
     return color
 end
 
@@ -703,9 +962,11 @@ local function rebuildTargets()
                 local item = kids[i]
                 local itemName = item.Name
                 if itemName and not IGNORED_ITEMS[itemName] then
-                    local part = partFrom(item, "Handle")
-                    if part then
-                        addTarget(part, LOOT_DISPLAY[itemName] or itemName, getItemColor(itemName), false)
+                    if not loot.hidden[itemName] then
+                        local part = partFrom(item, "Handle")
+                        if part then
+                            addTarget(part, LOOT_DISPLAY[itemName] or itemName, loot.colorFor(itemName), false)
+                        end
                     end
                 end
             end
@@ -788,11 +1049,13 @@ local function rebuildTargets()
         end
         if folder then
             local kids = childrenOf(folder)
+            local sr, sg, sb = parseHexColor(settings.colorSoldier, 255, 0, 0)
+            local soldierColor = Color3.fromRGB(sr, sg, sb)
             for i = 1, #kids do
                 scanYield()
                 local part = partFrom(kids[i], "HumanoidRootPart")
                 if part then
-                    addTarget(part, "Soldier", Color3.fromRGB(255, 0, 0), true, nil, SOLDIER_Y_OFFSET)
+                    addTarget(part, "Soldier", soldierColor, true, nil, SOLDIER_Y_OFFSET)
                 end
             end
         end
@@ -1100,16 +1363,6 @@ local PLAYER_COL_NAME = Color3.fromRGB(235, 235, 240)
 local PLAYER_COL_BOX = Color3.fromRGB(0, 229, 255)
 local PLAYER_COL_HP = Color3.fromRGB(124, 255, 77)
 local PLAYER_COL_DIST = Color3.fromRGB(255, 210, 77)
-
-local function parseHexColor(hex, dr, dg, db)
-    if type(hex) == "string" then
-        local r, g, b = string.match(hex, "^(%x%x)(%x%x)(%x%x)$")
-        if r then
-            return tonumber(r, 16), tonumber(g, 16), tonumber(b, 16)
-        end
-    end
-    return dr or 255, dg or 255, db or 255
-end
 
 -- ------------------------------------------------------------
 -- Player list tags: None / Whitelist / High priority
@@ -1778,6 +2031,113 @@ local menu = {
     wasPressed = false,
 }
 
+-- Smooth hover/selection values: each one eases linearly toward its target (botox-style ImAnimationHelper).
+menu.anim = {}
+menu.animAt = nil
+menu.hov = { x = 0, y = 0, w = 0, h = 0, a = 0, init = false }
+menu.hoverRect = nil
+menu.hoverOwner = nil
+menu.prevHoverOwner = nil
+menu.hoverTab = nil
+menu.hoverSub = nil
+
+menu.animTo = function(key, target, rate, dt)
+    local cur = menu.anim[key]
+    if cur == nil then
+        cur = 0
+    end
+    if cur ~= target then
+        local step = rate * dt
+        if cur < target then
+            cur = cur + step
+            if cur > target then
+                cur = target
+            end
+        else
+            cur = cur - step
+            if cur < target then
+                cur = target
+            end
+        end
+        menu.anim[key] = cur
+    end
+    return cur
+end
+
+menu.mix = function(a, b, t)
+    if t <= 0 then
+        return a
+    end
+    if t >= 1 then
+        return b
+    end
+    return Color3.fromRGB(
+        math.floor((a.R + (b.R - a.R) * t) * 255 + 0.5),
+        math.floor((a.G + (b.G - a.G) * t) * 255 + 0.5),
+        math.floor((a.B + (b.B - a.B) * t) * 255 + 0.5)
+    )
+end
+COL.mix = menu.mix
+
+-- Animated hover plate: slides/fades toward the hovered rect instead of snapping.
+menu.animRect = function(h, target, rect, baseAlpha, dt)
+    if target then
+        if not h.init then
+            h.x, h.y, h.w, h.h, h.init = target.x, target.y, target.w, target.h, true
+        end
+        local k = 1 - math.exp(-dt * 22)
+        h.x = h.x + (target.x - h.x) * k
+        h.y = h.y + (target.y - h.y) * k
+        h.w = h.w + (target.w - h.w) * k
+        h.h = h.h + (target.h - h.h) * k
+        h.a = h.a + (1 - h.a) * (1 - math.exp(-dt * 18))
+    else
+        h.a = h.a + (0 - h.a) * (1 - math.exp(-dt * 14))
+        if h.a < 0.01 then
+            h.a = 0
+        end
+    end
+    if h.a > 0.01 then
+        rect.Position = Vector2.new(math.floor(h.x + 0.5), math.floor(h.y + 0.5))
+        rect.Size = Vector2.new(math.max(0, math.floor(h.w + 0.5)), math.max(0, math.floor(h.h + 0.5)))
+        rect.Transparency = h.a * baseAlpha
+        rect.Visible = true
+    else
+        rect.Visible = false
+    end
+end
+
+-- Menu fonts: a few built-in Drawing fonts, filtered by what Matcha actually provides.
+menu.fontPresets = {
+    { value = "system", label = "System", w = 1.0 },
+    { value = "ui", label = "UI", w = 0.96 },
+    { value = "mono", label = "Monospace", w = 1.16 },
+}
+menu.fonts = {}
+menu.fontOptLabels = {}
+menu.fontOptValues = {}
+menu.fontRegular = Drawing.Fonts and Drawing.Fonts.System or nil
+menu.fontBold = Drawing.Fonts and (Drawing.Fonts.SystemBold or Drawing.Fonts.System) or nil
+menu.fontW = 1
+menu.fontActive = nil
+;(function()
+    local F = Drawing.Fonts or {}
+    for i = 1, #menu.fontPresets do
+        local p = menu.fontPresets[i]
+        local avail = (p.value == "system" and F.System ~= nil) or (p.value == "ui" and F.UI ~= nil) or (p.value == "mono" and F.Monospace ~= nil)
+        if avail then
+            menu.fonts[#menu.fonts + 1] = p
+        end
+    end
+    if #menu.fonts == 0 then
+        menu.fonts[1] = menu.fontPresets[1]
+    end
+    for i = 1, #menu.fonts do
+        menu.fontOptLabels[i] = menu.fonts[i].label
+        menu.fontOptValues[i] = menu.fonts[i].value
+    end
+end)()
+
 local RESOURCE_OPTIONS = { "StoneOre", "IronOre", "SulfurOre", "Barrel", "Golden berry", "Grass" }
 local ANIMAL_OPTIONS = { "Pig", "Wolf", "Bear", "Alligator", "Chicken" }
 
@@ -1833,10 +2193,11 @@ local uiTabs = {
                     { kind = "section", label = "Farm" },
                     { kind = "toggle", label = "Military Crate", key = "showMilitaryCrate" },
                     { kind = "toggle", label = "Loot", key = "showLoot" },
+                    { kind = "button", label = "Loot types", action = "loot" },
                     { kind = "toggle", label = "Resources", key = "showResources" },
-                    { kind = "multi", label = "Resource Types", key = "resourceFilter", options = RESOURCE_OPTIONS },
+                    { kind = "multi", label = "Resource Types", key = "resourceFilter", options = RESOURCE_OPTIONS, colorKeys = RESOURCE_COLOR_KEYS },
                     { kind = "section", label = "Mobs" },
-                    { kind = "toggle", label = "Soldiers", key = "showSoldiers" },
+                    { kind = "toggle", label = "Soldiers", key = "showSoldiers", colorKey = "colorSoldier" },
                     { kind = "toggle", label = "Animals", key = "showAnimals" },
                     { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS },
                     { kind = "toggle", label = "Monsters", key = "showMonsters" },
@@ -1886,6 +2247,7 @@ local uiTabs = {
             { kind = "toggle", label = "Resolve nicknames", key = "resolveNames" },
             { kind = "section", label = "Interface" },
             { kind = "openpick", label = "Accent Color", key = "accent" },
+            { kind = "choice", label = "Menu Font", key = "menuFont", options = menu.fontOptLabels, values = menu.fontOptValues },
             { kind = "keybind", label = "Menu Keybind", key = "menuKey" },
         },
     },
@@ -1909,13 +2271,43 @@ local function dtext(text, size, color, bold, z)
     t.Text = text
     t.Size = size
     t.Color = color
-    t.Font = bold and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+    t.Font = bold and menu.fontBold or menu.fontRegular
     t.Outline = false
     t.Center = false
     t.Visible = false
     t.ZIndex = z or 20
-    sizedTexts[#sizedTexts + 1] = { obj = t, size = size }
+    sizedTexts[#sizedTexts + 1] = { obj = t, size = size, bold = bold and true or false }
     return t
+end
+
+-- Applies the selected menu font preset to every menu text (bold flag kept per object).
+menu.applyFont = function()
+    local chosen = menu.fonts[1]
+    for i = 1, #menu.fonts do
+        if menu.fonts[i].value == settings.menuFont then
+            chosen = menu.fonts[i]
+            break
+        end
+    end
+    settings.menuFont = chosen.value
+    local F = Drawing.Fonts or {}
+    local reg, bold
+    if chosen.value == "ui" then
+        reg = F.UI or F.System
+        bold = F.UIBold or reg
+    elseif chosen.value == "mono" then
+        reg = F.Monospace or F.System
+        bold = F.MonospaceBold or reg
+    else
+        reg = F.System
+        bold = F.SystemBold or reg
+    end
+    menu.fontRegular, menu.fontBold, menu.fontW = reg, bold, chosen.w
+    menu.fontActive = chosen.value
+    for i = 1, #sizedTexts do
+        local e = sizedTexts[i]
+        e.obj.Font = e.bold and bold or reg
+    end
 end
 
 local function drect(color, z)
@@ -1932,30 +2324,56 @@ local function drect(color, z)
     return s
 end
 
-local measurer = dnew("Text")
-if measurer then
-    measurer.Visible = false
-    measurer.Outline = false
-end
 local widthCache = {}
 
+-- Matcha's Drawing.TextBounds gives a flat "~7 px per char" width which makes
+-- labels with narrow letters look too wide (swatches drifted away from names).
+-- Use Arial advance widths instead (the System font renders at ~0.86 scale).
+local CHAR_W = {
+    [" "] = 278, ["!"] = 278, ['"'] = 355, ["#"] = 556, ["$"] = 556, ["%"] = 889,
+    ["&"] = 667, ["'"] = 191, ["("] = 333, [")"] = 333, ["*"] = 389, ["+"] = 584,
+    [","] = 278, ["-"] = 333, ["."] = 278, ["/"] = 278, [":"] = 278, [";"] = 278,
+    ["<"] = 584, ["="] = 584, [">"] = 584, ["?"] = 556, ["@"] = 1015, ["["] = 278,
+    ["\\"] = 278, ["]"] = 278, ["^"] = 469, ["_"] = 556, ["`"] = 333, ["{"] = 334,
+    ["|"] = 260, ["}"] = 334, ["~"] = 584,
+    ["A"] = 667, ["B"] = 667, ["C"] = 722, ["D"] = 722, ["E"] = 667, ["F"] = 611,
+    ["G"] = 778, ["H"] = 722, ["I"] = 278, ["J"] = 500, ["K"] = 667, ["L"] = 556,
+    ["M"] = 833, ["N"] = 722, ["O"] = 778, ["P"] = 667, ["Q"] = 778, ["R"] = 722,
+    ["S"] = 667, ["T"] = 611, ["U"] = 722, ["V"] = 667, ["W"] = 944, ["X"] = 667,
+    ["Y"] = 667, ["Z"] = 611,
+    ["a"] = 556, ["b"] = 556, ["c"] = 500, ["d"] = 556, ["e"] = 556, ["f"] = 278,
+    ["g"] = 556, ["h"] = 556, ["i"] = 222, ["j"] = 222, ["k"] = 500, ["l"] = 222,
+    ["m"] = 833, ["n"] = 556, ["o"] = 556, ["p"] = 556, ["q"] = 556, ["r"] = 333,
+    ["s"] = 500, ["t"] = 278, ["u"] = 556, ["v"] = 500, ["w"] = 722, ["x"] = 500,
+    ["y"] = 500, ["z"] = 500,
+}
+for d = 0, 9 do
+    CHAR_W[tostring(d)] = 556
+end
+
 local function measureText(text, baseSize, bold, S)
-    if not measurer then
-        return #text * baseSize * 0.55 * (S or 1)
-    end
+    text = tostring(text)
     local size = math.max(8, math.floor(baseSize * (S or 1) + 0.5))
     local key = text .. "|" .. size .. "|" .. (bold and "b" or "n")
     local cached = widthCache[key]
     if cached then
         return cached
     end
-    measurer.Size = size
-    measurer.Font = bold and Drawing.Fonts.SystemBold or Drawing.Fonts.System
-    measurer.Text = text
-    local tb = measurer.TextBounds
-    local w = (tb and tb.X) or (#text * size * 0.55)
+    local total = 0
+    for i = 1, #text do
+        total = total + (CHAR_W[string.sub(text, i, i)] or 556)
+    end
+    local w = total * size * 0.00086
+    if bold then
+        w = w * 1.04
+    end
     widthCache[key] = w
     return w
+end
+
+-- Same measurement scaled for the selected menu font preset (other fonts are wider/narrower than System).
+menu.textW = function(text, baseSize, bold, S)
+    return measureText(text, baseSize, bold, S) * (menu.fontW or 1)
 end
 
 local chrome = {}
@@ -1969,9 +2387,20 @@ chrome.hint = dtext("RShift", 11, COL.muted, false, 20)
 local hoverRect = drect(COL.hover, 15)
 hoverRect.Transparency = 0.35
 
+menu.resetHover = function()
+    menu.hoverTab = nil
+    menu.hoverSub = nil
+    menu.hoverRect = nil
+    menu.hoverOwner = nil
+    menu.hov.a = 0
+    menu.hov.init = false
+    hoverRect.Visible = false
+end
+
 for i = 1, #uiTabs do
     local tab = uiTabs[i]
     tab.bg = drect(COL.sidebar, 12)
+    tab.line = drect(COL.accent, 13)
     tab.text = dtext(tab.name, 13, COL.muted, false, 20)
 end
 
@@ -1997,6 +2426,9 @@ for ti = 1, #uiTabs do
         elseif item.kind == "toggle" then
             item.box = drect(COL.track, 16)
             item.text = dtext(item.label, 13, COL.text, false, 20)
+            if item.colorKey then
+                item.colorBtn = drect(COL.muted, 16)
+            end
             if item.options then
                 item.gearBg = drect(COL.track, 16)
                 item.gearText = dtext("...", 11, COL.muted, true, 20)
@@ -2044,6 +2476,9 @@ for ti = 1, #uiTabs do
             item.arrow = dtext(">", 12, COL.muted, false, 20)
         elseif item.kind == "pager" then
             item.text = dtext("", 12, COL.muted, false, 20)
+        elseif item.kind == "button" then
+            item.text = dtext(item.label, 13, COL.text, false, 20)
+            item.arrow = dtext(">", 12, COL.muted, false, 20)
         elseif item.kind == "openpick" then
             item.text = dtext(item.label, 13, COL.text, false, 20)
             item.hex = dtext("", 12, COL.muted, false, 20)
@@ -2061,6 +2496,7 @@ for i = 1, POPUP_ROWS do
     popup.options[i] = {
         box = drect(COL.track, 32),
         text = dtext("", 13, COL.text, false, 32),
+        swatch = drect(COL.white, 32),
         ax = 0,
         ay = 0,
         aw = 0,
@@ -2071,6 +2507,17 @@ end
 popup.prev = dtext("<", 14, COL.text, true, 33)
 popup.next = dtext(">", 14, COL.text, true, 33)
 popup.page = dtext("", 11, COL.muted, false, 33)
+popup.hover = drect(COL.hover, 31)
+popup.hover.Transparency = 0.35
+popup.hover.Visible = false
+popup.hov = { x = 0, y = 0, w = 0, h = 0, a = 0, init = false }
+popup.hoverTarget = nil
+popup.resetHover = function()
+    popup.hoverTarget = nil
+    popup.hov.a = 0
+    popup.hov.init = false
+    popup.hover.Visible = false
+end
 
 local picker = {}
 picker.bg = drect(COL.panel, 34)
@@ -2088,6 +2535,49 @@ for _, ch in ipairs({ "r", "g", "b" }) do
     picker.fills[ch] = drect(COL.accent, 36)
     picker.values[ch] = dtext("0", 11, COL.text, false, 36)
 end
+
+-- Separate large "Loot types" window (opened from Visuals -> ESP).
+local lootWin = { rows = {} }
+lootWin.bg = drect(COL.panel, 21)
+lootWin.titleBar = drect(COL.title, 22)
+lootWin.title = dtext("Loot types", 13, COL.text, true, 24)
+lootWin.hint = dtext("Click row: show/hide, swatch: color", 10, COL.muted, false, 24)
+lootWin.close = drect(COL.track, 23)
+lootWin.closeText = dtext("x", 12, COL.text, true, 24)
+lootWin.hover = drect(COL.hover, 22)
+lootWin.hover.Transparency = 0.35
+lootWin.hov = { x = 0, y = 0, w = 0, h = 0, a = 0, init = false }
+lootWin.hoverTarget = nil
+lootWin.resetHover = function()
+    lootWin.hoverTarget = nil
+    lootWin.hov.a = 0
+    lootWin.hov.init = false
+    lootWin.hover.Visible = false
+end
+lootWin.prev = drect(COL.track, 23)
+lootWin.prevText = dtext("<", 13, COL.text, true, 24)
+lootWin.next = drect(COL.track, 23)
+lootWin.nextText = dtext(">", 13, COL.text, true, 24)
+lootWin.page = dtext("", 11, COL.muted, false, 24)
+lootWin.headers = {}
+for i = 1, #LOOT_CATEGORIES + 1 do
+    lootWin.headers[i] = dtext("", 12, COL.muted, true, 24)
+end
+lootWin.rows = {}
+for i = 1, math.max(1, #loot.roster) do
+    lootWin.rows[i] = {
+        text = dtext("", 12, COL.text, false, 24),
+        swatch = drect(COL.white, 25),
+        box = drect(COL.track, 25),
+        rx = 0,
+        ry = 0,
+        rw = 0,
+        rh = 0,
+        nm = nil,
+    }
+end
+
+menu.applyFont()
 
 local function syncMulti(w)
     local list = {}
@@ -2113,6 +2603,7 @@ local function applyVisibility()
     for i = 1, #uiTabs do
         local tab = uiTabs[i]
         tab.bg.Visible = v
+        tab.line.Visible = v
         tab.text.Visible = v
         local active = i == menu.tab
         if tab.subs then
@@ -2136,6 +2627,9 @@ local function applyVisibility()
                 elseif item.kind == "toggle" then
                     item.box.Visible = show
                     item.text.Visible = show
+                    if item.colorBtn then
+                        item.colorBtn.Visible = show
+                    end
                     if item.options then
                         item.gearBg.Visible = show
                         item.gearText.Visible = show
@@ -2166,6 +2660,9 @@ local function applyVisibility()
                     item.arrow.Visible = rowShow
                 elseif item.kind == "pager" then
                     item.text.Visible = show
+                elseif item.kind == "button" then
+                    item.text.Visible = show
+                    item.arrow.Visible = show
                 elseif item.kind == "openpick" then
                     item.text.Visible = show
                     item.hex.Visible = show
@@ -2187,13 +2684,19 @@ local function applyVisibility()
     end
     for i = 1, POPUP_ROWS do
         local showRow = pv and i <= rowsOnPage
-        popup.options[i].box.Visible = showRow
-        popup.options[i].text.Visible = showRow
+        local row = popup.options[i]
+        local pw = menu.openPopup
+        local option = pw and pw.options[(menu.popupPage - 1) * POPUP_ROWS + i]
+        local hasSwatch = pw and pw.colorKeys and option and pw.colorKeys[option] ~= nil
+        row.box.Visible = showRow
+        row.text.Visible = showRow
+        row.swatch.Visible = showRow and hasSwatch == true
     end
     local many = pv and #menu.openPopup.options > POPUP_ROWS
     popup.prev.Visible = many
     popup.next.Visible = many
     popup.page.Visible = many
+    popup.hover.Visible = false
 
     local pkShow = v and menu.picker ~= nil
     picker.bg.Visible = pkShow
@@ -2206,6 +2709,30 @@ local function applyVisibility()
         picker.tracks[ch].Visible = pkShow
         picker.fills[ch].Visible = pkShow
         picker.values[ch].Visible = pkShow
+    end
+
+    local lw = v and loot.open
+    lootWin.bg.Visible = lw
+    lootWin.titleBar.Visible = lw
+    lootWin.title.Visible = lw
+    lootWin.hint.Visible = lw
+    lootWin.close.Visible = lw
+    lootWin.closeText.Visible = lw
+    lootWin.hover.Visible = false
+    local lwMany = lw and loot.pages > 1
+    lootWin.prev.Visible = lwMany
+    lootWin.prevText.Visible = lwMany
+    lootWin.next.Visible = lwMany
+    lootWin.nextText.Visible = lwMany
+    lootWin.page.Visible = lwMany
+    for i = 1, #lootWin.headers do
+        lootWin.headers[i].Visible = lw and i <= #loot.groups
+    end
+    for i = 1, #lootWin.rows do
+        local r = lootWin.rows[i]
+        r.text.Visible = false
+        r.swatch.Visible = false
+        r.box.Visible = false
     end
 end
 
@@ -2270,12 +2797,32 @@ local function layoutPopup()
             row.ay = ry
             row.aw = pw
             row.ah = rowH
+            local ckey = w.colorKeys and w.colorKeys[option]
+            if ckey then
+                local swSize = math.max(8, math.floor(12 * S + 0.5))
+                local swX = px + pw - math.floor(10 * S + 0.5) - swSize
+                row.swatch.Position = Vector2.new(swX, ry + math.floor((rowH - swSize) / 2))
+                row.swatch.Size = Vector2.new(swSize, swSize)
+                row.colorSetting = ckey
+                row.cbx = swX - math.floor(4 * S + 0.5)
+                row.cby = ry
+                row.cbw = swSize + math.floor(8 * S + 0.5)
+                row.cbh = rowH
+                row.swatch.Visible = menu.visible
+            else
+                row.colorSetting = nil
+                row.cbx = nil
+                row.swatch.Visible = false
+            end
             row.text.Visible = menu.visible
             row.box.Visible = menu.visible
         else
             row.index = nil
+            row.colorSetting = nil
+            row.cbx = nil
             row.text.Visible = false
             row.box.Visible = false
+            row.swatch.Visible = false
         end
     end
 
@@ -2337,6 +2884,152 @@ local function layoutPicker()
         pk.tracks[ch] = { x = trackX, y = ty, w = trackW, h = trackH }
     end
     picker.hint.Position = Vector2.new(px + math.floor(12 * S + 0.5), py + ph - math.floor(20 * S + 0.5))
+end
+
+local function layoutLootWin()
+    if not loot.open then
+        return
+    end
+    local S = menu.S or 1
+    local vw, vh = viewX, viewY
+    if vw < 320 then
+        vw = 320
+    end
+    if vh < 240 then
+        vh = 240
+    end
+    local pad = math.floor(12 * S + 0.5)
+    local titleH = math.max(26, math.floor(32 * S + 0.5))
+    local footH = 0
+    if loot.pages > 1 then
+        footH = math.max(22, math.floor(28 * S + 0.5))
+    end
+    local rowH = math.max(15, math.floor(20 * S + 0.5))
+    local headH = math.max(14, math.floor(20 * S + 0.5))
+    local colGap = math.floor(8 * S + 0.5)
+    local colW = math.max(120, math.floor(136 * S + 0.5))
+    local cols = math.max(1, #loot.groups)
+    local maxItems = 0
+    for gi = 1, #loot.groups do
+        local cnt = #loot.groups[gi].items
+        if cnt > maxItems then
+            maxItems = cnt
+        end
+    end
+    local body = headH + maxItems * rowH
+    local maxBody = vh - 8 - titleH - footH - math.floor(8 * S + 0.5)
+    if body > maxBody and body > 0 and maxBody > 0 then
+        local k = maxBody / body
+        rowH = math.max(13, math.floor(rowH * k))
+        headH = math.max(13, math.floor(headH * k))
+        body = headH + maxItems * rowH
+    end
+    local w = pad * 2 + cols * colW + (cols - 1) * colGap
+    local h = titleH + math.floor(4 * S + 0.5) + body + footH + math.floor(4 * S + 0.5)
+    local win = loot.win
+    if not win or win.S ~= S then
+        local ix = menu.x + menu.w + math.floor(12 * S + 0.5)
+        if ix + w > vw - 8 then
+            ix = math.floor((vw - w) / 2 + 0.5)
+        end
+        local iy = menu.y
+        if iy + h > vh - 8 then
+            iy = math.floor((vh - h) / 2 + 0.5)
+        end
+        loot.win = {
+            S = S,
+            x = ix,
+            y = iy,
+            w = w,
+            h = h,
+            dragging = false,
+            dragDX = 0,
+            dragDY = 0,
+        }
+        win = loot.win
+    end
+    win.w, win.h = w, h
+    if win.x > vw - 4 - w then
+        win.x = vw - 4 - w
+    end
+    if win.x < 4 then
+        win.x = 4
+    end
+    if win.y > vh - 4 - h then
+        win.y = vh - 4 - h
+    end
+    if win.y < 4 then
+        win.y = 4
+    end
+    local x, y = win.x, win.y
+
+    lootWin.bg.Position = Vector2.new(x, y)
+    lootWin.bg.Size = Vector2.new(w, h)
+    lootWin.titleBar.Position = Vector2.new(x, y)
+    lootWin.titleBar.Size = Vector2.new(w, titleH)
+    lootWin.title.Position = Vector2.new(x + pad, y + math.floor((titleH - 13 * S) / 2 + 1 * S + 0.5))
+
+    local cs = math.max(14, math.floor(18 * S + 0.5))
+    local cx = x + w - pad - cs
+    local cy = y + math.floor((titleH - cs) / 2)
+    lootWin.close.Position = Vector2.new(cx, cy)
+    lootWin.close.Size = Vector2.new(cs, cs)
+    lootWin.closeText.Position = Vector2.new(cx + math.floor(cs * 0.36), cy + math.floor(cs * 0.12))
+    lootWin.cx, lootWin.cy, lootWin.cw, lootWin.ch = cx, cy, cs, cs
+
+    local hintText = lootWin.hint.Text
+    local hintW = menu.textW(hintText, 10, false, S)
+    lootWin.hint.Position = Vector2.new(cx - math.floor(10 * S + 0.5) - hintW, y + math.floor((titleH - 10 * S) / 2 + 1 * S + 0.5))
+
+    local startY = y + titleH + math.floor(4 * S + 0.5)
+    local sw = math.max(8, math.floor(12 * S + 0.5))
+    local check = math.max(8, math.floor(13 * S + 0.5))
+    local gy = startY
+    local flatIdx = 0
+    for gi = 1, #loot.groups do
+        local g = loot.groups[gi]
+        local rx = x + pad + (gi - 1) * (colW + colGap)
+        local ht = lootWin.headers[gi]
+        if ht then
+            ht.Text = g.name
+            ht.Position = Vector2.new(rx + math.floor(2 * S + 0.5), gy + math.floor((headH - 12 * S) / 2 + 0.5))
+        end
+        for ii = 1, #g.items do
+            flatIdx = flatIdx + 1
+            local r = lootWin.rows[flatIdx]
+            if r then
+                local ry = gy + headH + (ii - 1) * rowH
+                r.rx, r.ry, r.rw, r.rh = rx, ry, colW, rowH
+                r.text.Position = Vector2.new(rx + math.floor(4 * S + 0.5), ry + math.floor((rowH - 12 * S) / 2 + 0.5))
+                local bx = rx + colW - check - math.floor(2 * S + 0.5)
+                local by = ry + math.floor((rowH - check) / 2)
+                r.box.Position = Vector2.new(bx, by)
+                r.box.Size = Vector2.new(check, check)
+                local sx = rx + math.floor(4 * S + 0.5) + math.floor(6 * S + 0.5)
+                local sy = ry + math.floor((rowH - sw) / 2)
+                r.swatch.Position = Vector2.new(sx, sy)
+                r.swatch.Size = Vector2.new(sw, sw)
+                r.nameLabel = nil
+            end
+        end
+    end
+
+    if footH > 0 then
+        local ns = math.max(18, math.floor(24 * S + 0.5))
+        local navY = y + h - footH + math.floor(2 * S + 0.5)
+        local nx = x + pad
+        lootWin.prev.Position = Vector2.new(nx, navY)
+        lootWin.prev.Size = Vector2.new(ns, ns)
+        lootWin.prevText.Position = Vector2.new(nx + math.floor(ns * 0.34), navY + math.floor(2 * S + 0.5))
+        local nx2 = x + w - pad - ns
+        lootWin.next.Position = Vector2.new(nx2, navY)
+        lootWin.next.Size = Vector2.new(ns, ns)
+        lootWin.nextText.Position = Vector2.new(nx2 + math.floor(ns * 0.34), navY + math.floor(2 * S + 0.5))
+        lootWin.ns = ns
+        lootWin.page.Position = Vector2.new(x + math.floor(w / 2 - 24 * S + 0.5), navY + math.floor(5 * S + 0.5))
+    else
+        lootWin.ns = nil
+    end
 end
 
 local function layoutMenu()
@@ -2415,7 +3108,7 @@ local function layoutMenu()
         chrome.hintText = hintText
         chrome.hint.Text = hintText
     end
-    local hintW = measureText(hintText, 11, false, S)
+    local hintW = menu.textW(hintText, 11, false, S)
     chrome.hint.Position = Vector2.new(mx + mw - pad - hintW, my + math.floor(11 * S + 0.5))
 
     local tabGap = math.floor(28 * S + 0.5)
@@ -2442,7 +3135,7 @@ local function layoutMenu()
         local sx = cx
         for si = 1, #active.subs do
             local sub = active.subs[si]
-            local tw = measureText(sub.name, 12, true, S)
+            local tw = menu.textW(sub.name, 12, true, S)
             local sw = math.floor(tw + 16 * S + 0.5)
             if sw < minW then
                 sw = minW
@@ -2482,6 +3175,18 @@ local function layoutMenu()
             item.box.Position = Vector2.new(cx + cw - check, cy + oy)
             item.box.Size = Vector2.new(check, check)
             item.text.Position = Vector2.new(cx, cy + small)
+            if item.colorBtn then
+                local swSize = math.max(8, math.floor(13 * S + 0.5))
+                local labelW = menu.textW(item.label, 13, false, S)
+                local swX = cx + labelW + math.floor(8 * S + 0.5)
+                local swY = cy + math.floor((rowH - swSize) / 2)
+                item.colorBtn.Position = Vector2.new(swX, swY)
+                item.colorBtn.Size = Vector2.new(swSize, swSize)
+                item.cbx = swX - math.floor(4 * S + 0.5)
+                item.cby = cy
+                item.cbw = swSize + math.floor(8 * S + 0.5)
+                item.cbh = rowH
+            end
             if item.options then
                 local gs = math.max(12, math.floor(18 * S + 0.5))
                 local gx = cx + cw - check - math.floor(8 * S + 0.5) - gs
@@ -2507,7 +3212,7 @@ local function layoutMenu()
                         opt.text.Position = Vector2.new(textX, ry + math.floor((optH - 12 * S) / 2))
                         if opt.colorBtn then
                             local swSize = math.max(8, math.floor(13 * S + 0.5))
-                            local labelW = measureText(opt.label, 12, false, S)
+                            local labelW = menu.textW(opt.label, 12, false, S)
                             local swX = textX + labelW + math.floor(8 * S + 0.5)
                             opt.colorBtn.Position = Vector2.new(swX, ry + math.floor((optH - swSize) / 2))
                             opt.colorBtn.Size = Vector2.new(swSize, swSize)
@@ -2524,7 +3229,7 @@ local function layoutMenu()
             end
         elseif item.kind == "slider" then
             item.text.Position = Vector2.new(cx, cy + math.floor(3 * S + 0.5))
-            local valW = measureText("0000", 12, false, S)
+            local valW = menu.textW("0000", 12, false, S)
             item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(2 * S + 0.5), cy + math.floor(3 * S + 0.5))
             local trackH = math.max(2, math.floor(4 * S + 0.5))
             local ty = cy + math.floor(21 * S + 0.5)
@@ -2537,13 +3242,16 @@ local function layoutMenu()
             local idx = (plist.page - 1) * plist.slots + (item.slot or 0)
             if plist.roster[idx] then
                 item.text.Position = Vector2.new(cx, cy + small)
-                local valW = measureText("High priority", 12, false, S)
+                local valW = menu.textW("High priority", 12, false, S)
                 item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(24 * S + 0.5), cy + small)
                 item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
                 item.h = rowH + rowGap
             else
                 item.h = 0
             end
+        elseif item.kind == "button" then
+            item.text.Position = Vector2.new(cx, cy + small)
+            item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
         elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
             item.text.Position = Vector2.new(cx, cy + small)
             local reserve = "99 selected"
@@ -2552,7 +3260,7 @@ local function layoutMenu()
             elseif item.kind == "keybind" then
                 reserve = "Press a key..."
             end
-            local valW = measureText(reserve, 12, false, S)
+            local valW = menu.textW(reserve, 12, false, S)
             item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(24 * S + 0.5), cy + small)
             item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
         elseif item.kind == "pager" then
@@ -2564,7 +3272,7 @@ local function layoutMenu()
             local sy = cy + math.floor((rowH - sw) / 2)
             item.swatch.Position = Vector2.new(sx, sy)
             item.swatch.Size = Vector2.new(sw, sw)
-            local hw = measureText("#FFFFFF", 12, false, S)
+            local hw = menu.textW("#FFFFFF", 12, false, S)
             item.hex.Position = Vector2.new(sx - math.floor(8 * S + 0.5) - hw, cy + small)
         end
 
@@ -2573,10 +3281,24 @@ local function layoutMenu()
 
     layoutPopup()
     layoutPicker()
+    layoutLootWin()
 end
 
 local function refreshWidgets()
     local S = menu.S or 1
+    if menu.fontActive ~= settings.menuFont then
+        menu.applyFont()
+        layoutMenu()
+    end
+    local animNow = tick()
+    local dt = animNow - (menu.animAt or animNow)
+    if dt < 0 then
+        dt = 0
+    elseif dt > 0.05 then
+        dt = 0.05
+    end
+    menu.animAt = animNow
+
     local ar2, ag2, ab2 = parseHexColor(settings.accent, 64, 124, 190)
     local accKey = ar2 .. "," .. ag2 .. "," .. ab2
     if COL.accentKey ~= accKey then
@@ -2587,25 +3309,78 @@ local function refreshWidgets()
     for i = 1, #uiTabs do
         local tab = uiTabs[i]
         local active = i == menu.tab
-        if tab.active ~= active or tab.drawnScale ~= S then
-            tab.active = active
+        local ht = menu.animTo("tabH" .. i, (menu.hoverTab == i and not active) and 1 or 0, 3.2, dt)
+        local st = menu.animTo("tabS" .. i, active and 1 or 0, 3.2, dt)
+        local key = math.floor(ht * 64 + 0.5) * 100 + math.floor(st * 64 + 0.5)
+        if tab.drawnT ~= key or tab.accKey ~= accKey or tab.fontKey ~= menu.fontActive or tab.drawnScale ~= S then
+            tab.drawnT = key
+            tab.accKey = accKey
+            tab.fontKey = menu.fontActive
             tab.drawnScale = S
-            tab.bg.Color = active and COL.hover or COL.sidebar
-            tab.text.Color = active and COL.text or COL.muted
-            tab.text.Font = active and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+            tab.active = active
+            tab.bg.Color = COL.mix(COL.sidebar, COL.hover, math.max(st, ht * 0.5))
+            local tc = COL.mix(COL.muted, COL.text, ht)
+            tab.text.Color = COL.mix(tc, COL.accent, st)
+            tab.text.Font = active and menu.fontBold or menu.fontRegular
+            tab.line.Color = COL.accent
         end
+        local lw = math.floor(tab.w * (0.25 + 0.75 * st) + 0.5)
+        tab.line.Position = Vector2.new(tab.x + math.floor((tab.w - lw) / 2), tab.y + tab.h - 2)
+        tab.line.Size = Vector2.new(lw, 2)
+        tab.line.Transparency = st
         if tab.subs then
             for si = 1, #tab.subs do
                 local sub = tab.subs[si]
                 local on = si == (tab.subIdx or 1)
-                if sub.active ~= on or sub.drawnScale ~= S then
-                    sub.active = on
+                local sht = menu.animTo("subH" .. i .. "_" .. si, (tab.active and menu.hoverSub == si) and 1 or 0, 3.2, dt)
+                local sst = menu.animTo("subS" .. i .. "_" .. si, on and 1 or 0, 3.2, dt)
+                local skey = math.floor(sht * 64 + 0.5) * 100 + math.floor(sst * 64 + 0.5)
+                if sub.drawnT ~= skey or sub.accKey ~= accKey or sub.fontKey ~= menu.fontActive or sub.drawnScale ~= S then
+                    sub.drawnT = skey
+                    sub.accKey = accKey
+                    sub.fontKey = menu.fontActive
                     sub.drawnScale = S
-                    sub.bg.Color = on and COL.hover or COL.track
-                    sub.text.Color = on and COL.text or COL.muted
-                    sub.text.Font = on and Drawing.Fonts.SystemBold or Drawing.Fonts.System
+                    sub.active = on
+                    local bt = sst
+                    if sht * 0.55 > bt then
+                        bt = sht * 0.55
+                    end
+                    sub.bg.Color = COL.mix(COL.track, COL.hover, bt)
+                    local tc2 = COL.mix(COL.muted, COL.text, sht)
+                    sub.text.Color = COL.mix(tc2, COL.accent, sst)
+                    sub.text.Font = on and menu.fontBold or menu.fontRegular
                 end
             end
+        end
+    end
+
+    -- Row hover plate: slides between rows and fades on leave; hovered label brightens.
+    menu.animRect(menu.hov, (menu.visible and menu.hoverRect) or nil, hoverRect, 0.35, dt)
+    menu.animRect(popup.hov, (menu.visible and menu.openPopup) and popup.hoverTarget or nil, popup.hover, 0.35, dt)
+    local owner = (menu.visible and menu.hoverOwner) or nil
+    if menu.prevHoverOwner ~= owner then
+        local p = menu.prevHoverOwner
+        if p then
+            if p.text then
+                if p.kind == "pager" then
+                    p.text.Color = plist.pages > 1 and COL.text or COL.muted
+                else
+                    p.text.Color = COL.text
+                end
+            end
+            if p.arrow then
+                p.arrow.Color = COL.muted
+            end
+        end
+        menu.prevHoverOwner = owner
+    end
+    if owner then
+        local t = menu.hov.a
+        if owner.text then
+            owner.text.Color = COL.mix(COL.text, COL.white, t * 0.8)
+        end
+        if owner.arrow then
+            owner.arrow.Color = COL.mix(COL.muted, COL.text, t)
         end
     end
 
@@ -2618,6 +3393,14 @@ local function refreshWidgets()
                 item.on = on
                 item.accKey = accKey
                 item.box.Color = on and COL.accent or COL.track
+            end
+            if item.colorBtn then
+                local ck = tostring(settings[item.colorKey])
+                if item.swatchKey ~= ck then
+                    item.swatchKey = ck
+                    local rr, gg, bb = parseHexColor(ck, 255, 0, 0)
+                    item.colorBtn.Color = Color3.fromRGB(rr, gg, bb)
+                end
             end
             if item.options then
                 for oi = 1, #item.options do
@@ -2793,6 +3576,69 @@ local function refreshWidgets()
                 if item.hexText ~= hex then
                     item.hexText = hex
                     item.hex.Text = hex
+                end
+            end
+        end
+    end
+
+    if loot.open then
+        menu.animRect(lootWin.hov, (menu.visible and lootWin.hoverTarget) or nil, lootWin.hover, 0.35, dt)
+        local sw = math.max(8, math.floor(12 * S + 0.5))
+        for i = 1, #lootWin.rows do
+            local r = lootWin.rows[i]
+            local nm = loot.roster[i]
+            local show = menu.visible and nm ~= nil
+            r.nm = nm
+            r.text.Visible = show
+            r.swatch.Visible = show
+            r.box.Visible = show
+            if nm then
+                local text = LOOT_DISPLAY[nm] or nm
+                if r.fontKey ~= menu.fontActive then
+                    r.fontKey = menu.fontActive
+                    r.nameLabel = nil
+                end
+                if r.nameLabel ~= text then
+                    r.nameLabel = text
+                    r.text.Text = text
+                    local nameW = menu.textW(text, 12, false, S)
+                    local sx = r.rx + math.floor(4 * S + 0.5) + nameW + math.floor(6 * S + 0.5)
+                    local sy = r.ry + math.floor((r.rh - sw) / 2)
+                    r.swatch.Position = Vector2.new(sx, sy)
+                    r.swatch.Size = Vector2.new(sw, sw)
+                    r.swx, r.swy, r.sww, r.swh = sx - 3, r.ry, sw + 6, r.rh
+                end
+                local on = not loot.hidden[nm]
+                if r.on ~= on or r.accKey ~= accKey then
+                    r.on = on
+                    r.accKey = accKey
+                    r.box.Color = on and COL.accent or COL.track
+                    r.text.Color = on and COL.text or COL.muted
+                end
+                local hex = loot.colors[nm] or "default"
+                if r.swatchKey ~= hex then
+                    r.swatchKey = hex
+                    r.swatch.Color = loot.colorFor(nm)
+                end
+            else
+                r.nameLabel = nil
+                r.swatchKey = nil
+                r.swx = nil
+            end
+        end
+    end
+
+    local pw = menu.openPopup
+    if pw and pw.colorKeys then
+        local rows = math.min(POPUP_ROWS, #pw.options - (menu.popupPage - 1) * POPUP_ROWS)
+        for i = 1, rows do
+            local row = popup.options[i]
+            if row.colorSetting then
+                local rr, gg, bb = parseHexColor(settings[row.colorSetting], 255, 255, 255)
+                local ck = rr .. "," .. gg .. "," .. bb
+                if row.swatchKey ~= ck then
+                    row.swatchKey = ck
+                    row.swatch.Color = Color3.fromRGB(rr, gg, bb)
                 end
             end
         end
@@ -3262,11 +4108,13 @@ local function setSliderFromMouse(item, mx)
 end
 
 local function openPopup(item)
+    popup.resetHover()
     menu.openPopup = {
         item = item,
         label = item.label,
         options = item.options,
         selected = item.selected,
+        colorKeys = item.colorKeys,
         key = item.key,
         choice = false,
     }
@@ -3301,6 +4149,7 @@ local function openChoice(item)
     end
     local selected = {}
     selected[item.options[idx]] = true
+    popup.resetHover()
     menu.openPopup = {
         item = item,
         label = item.label,
@@ -3324,6 +4173,7 @@ local function openTagChoice(item)
     local current = getPlayerTag(nm) or "none"
     local selected = {}
     selected[TAG.labels[current] or "None"] = true
+    popup.resetHover()
     menu.openPopup = {
         item = item,
         label = nm,
@@ -3353,16 +4203,26 @@ local function applyChoice(w, label)
         end
     end
     menu.openPopup = nil
+    popup.resetHover()
     applyVisibility()
     layoutMenu()
     refreshWidgets()
 end
 
 local function openPicker(item)
-    local r, g, b = parseHexColor(settings[item.key], 64, 124, 190)
+    local r, g, b
+    if item.getColor then
+        r, g, b = item.getColor()
+        r = tonumber(r) or 255
+        g = tonumber(g) or 255
+        b = tonumber(b) or 255
+    else
+        r, g, b = parseHexColor(settings[item.key], 64, 124, 190)
+    end
     menu.picker = {
         item = item,
         key = item.key,
+        setColor = item.setColor,
         title = item.label,
         r = r,
         g = g,
@@ -3393,7 +4253,12 @@ local function updatePickerFromMouse(mx)
     local v = math.floor(ratio * 255 + 0.5)
     if pk[pk.drag] ~= v then
         pk[pk.drag] = v
-        settings[pk.key] = colorToHex(pk.r, pk.g, pk.b)
+        local hex = colorToHex(pk.r, pk.g, pk.b)
+        if pk.setColor then
+            pk.setColor(hex)
+        else
+            settings[pk.key] = hex
+        end
         settingsDirty = true
     end
 end
@@ -3464,16 +4329,20 @@ end
 local function menuFrame(mx, my, pressed)
     local clicked = pressed and not menu.wasPressed
     menu.wasPressed = pressed
-    hoverRect.Visible = false
 
     if not menu.visible then
         return
     end
 
     local S = menu.S or 1
+    menu.hoverTab = nil
+    menu.hoverSub = nil
+    menu.hoverRect = nil
+    menu.hoverOwner = nil
 
     if menu.picker then
         local pk = menu.picker
+        lootWin.hoverTarget = nil
         if clicked then
             if inside(mx, my, pk.x, pk.y, pk.w, pk.h) then
                 local chs = { "r", "g", "b" }
@@ -3499,12 +4368,147 @@ local function menuFrame(mx, my, pressed)
             else
                 pk.drag = nil
                 settingsDirty = true
+                dirty = true
             end
         end
         return
     end
 
+    if loot.open then
+        local win = loot.win
+        if clicked then
+            if win and inside(mx, my, win.x, win.y, win.w, win.h) then
+                if lootWin.cx and inside(mx, my, lootWin.cx, lootWin.cy, lootWin.cw, lootWin.ch) then
+                    loot.open = false
+                    win.dragging = false
+                    lootWin.resetHover()
+                    applyVisibility()
+                    refreshWidgets()
+                    return
+                end
+                if inside(mx, my, win.x, win.y, win.w, math.max(26, math.floor(32 * S + 0.5))) then
+                    win.dragging = true
+                    win.dragDX = mx - win.x
+                    win.dragDY = my - win.y
+                    lootWin.hoverTarget = nil
+                    return
+                end
+                for i = 1, #lootWin.rows do
+                    local r = lootWin.rows[i]
+                    local nm = r.nm
+                    if nm and inside(mx, my, r.rx, r.ry, r.rw, r.rh) then
+                        if r.swx and inside(mx, my, r.swx, r.swy, r.sww, r.swh) then
+                            openPicker({
+                                label = (LOOT_DISPLAY[nm] or nm) .. " Color",
+                                x = r.rx + math.floor(4 * S + 0.5),
+                                y = r.ry,
+                                h = r.rh,
+                                w = r.rw,
+                                downY = r.ry + r.rh,
+                                upY = r.ry,
+                                getColor = function()
+                                    local c = loot.colorFor(nm)
+                                    local function to255(v)
+                                        v = tonumber(v) or 1
+                                        if v <= 1 then
+                                            v = v * 255
+                                        end
+                                        if v < 0 then
+                                            v = 0
+                                        elseif v > 255 then
+                                            v = 255
+                                        end
+                                        return math.floor(v + 0.5)
+                                    end
+                                    return to255(c.R), to255(c.G), to255(c.B)
+                                end,
+                                setColor = function(hex)
+                                    loot.colors[nm] = hex
+                                    loot.saveState()
+                                    dirty = true
+                                end,
+                            })
+                        else
+                            if loot.hidden[nm] then
+                                loot.hidden[nm] = nil
+                            else
+                                loot.hidden[nm] = true
+                            end
+                            loot.saveState()
+                            dirty = true
+                            refreshWidgets()
+                        end
+                        return
+                    end
+                end
+                return
+            else
+                loot.open = false
+                if win then
+                    win.dragging = false
+                end
+                lootWin.resetHover()
+                applyVisibility()
+                refreshWidgets()
+                return
+            end
+        end
+        if win and win.dragging then
+            lootWin.hoverTarget = nil
+            if pressed then
+                local nx = mx - win.dragDX
+                local ny = my - win.dragDY
+                local vw, vh = viewX, viewY
+                if nx > vw - 4 - win.w then
+                    nx = vw - 4 - win.w
+                end
+                if nx < 4 then
+                    nx = 4
+                end
+                if ny > vh - 4 - win.h then
+                    ny = vh - 4 - win.h
+                end
+                if ny < 4 then
+                    ny = 4
+                end
+                if nx ~= win.x or ny ~= win.y then
+                    win.x = nx
+                    win.y = ny
+                    layoutLootWin()
+                end
+            else
+                win.dragging = false
+            end
+        end
+        local target = nil
+        if win and not win.dragging then
+            for i = 1, #lootWin.rows do
+                local r = lootWin.rows[i]
+                if r.nm and inside(mx, my, r.rx, r.ry, r.rw, r.rh) then
+                    target = { x = r.rx - 2, y = r.ry - 1, w = r.rw + 4, h = r.rh + 2 }
+                    break
+                end
+            end
+        end
+        lootWin.hoverTarget = target
+        return
+    end
+
     if menu.openPopup then
+        local hp = popup.bg.Position
+        local hs = popup.bg.Size
+        popup.hoverTarget = nil
+        if inside(mx, my, hp.X, hp.Y, hs.X, hs.Y) then
+            local hoverRows = math.min(POPUP_ROWS, #menu.openPopup.options - (menu.popupPage - 1) * POPUP_ROWS)
+            for i = 1, hoverRows do
+                local row = popup.options[i]
+                if row.index and inside(mx, my, row.ax, row.ay, row.aw, row.ah) then
+                    popup.hoverTarget = { x = row.ax + 4, y = row.ay + 1, w = row.aw - 8, h = row.ah - 2 }
+                    menu.hoverOwner = row
+                    break
+                end
+            end
+        end
         if clicked then
             local px = popup.bg.Position.X
             local py = popup.bg.Position.Y
@@ -3519,6 +4523,19 @@ local function menuFrame(mx, my, pressed)
                     local row = popup.options[i]
                     if inside(mx, my, row.ax, row.ay, row.aw, row.ah) then
                         local option = w.options[row.index]
+                        if row.colorSetting and row.cbx and inside(mx, my, row.cbx, row.cby, row.cbw, row.cbh) then
+                            openPicker({
+                                key = row.colorSetting,
+                                label = tostring(option) .. " Color",
+                                x = row.ax,
+                                y = row.ay,
+                                h = row.ah,
+                                w = row.aw,
+                                downY = row.ay + row.ah,
+                                upY = row.ay,
+                            })
+                            return
+                        end
                         if w.choice then
                             applyChoice(w, option)
                             return
@@ -3545,10 +4562,12 @@ local function menuFrame(mx, my, pressed)
                     refreshWidgets()
                 else
                     menu.openPopup = nil
+                    popup.resetHover()
                     applyVisibility()
                 end
             else
                 menu.openPopup = nil
+                popup.resetHover()
                 applyVisibility()
             end
         end
@@ -3626,6 +4645,19 @@ local function menuFrame(mx, my, pressed)
                     refreshWidgets()
                     return
                 end
+                if item.kind == "toggle" and item.colorKey and item.cbx and inside(mx, my, item.cbx, item.cby, item.cbw, item.cbh) then
+                    openPicker({
+                        key = item.colorKey,
+                        label = item.label .. " Color",
+                        x = item.x,
+                        y = item.y,
+                        h = item.h,
+                        w = item.w,
+                        downY = item.y + item.h,
+                        upY = item.y,
+                    })
+                    return
+                end
                 if menu.expanded == item and item.options then
                     for oi = 1, #item.options do
                         local opt = item.options[oi]
@@ -3650,7 +4682,7 @@ local function menuFrame(mx, my, pressed)
                         end
                     end
                 end
-                if inside(mx, my, item.x, item.y, item.w, item.rowH) then
+                if item.h ~= 0 and inside(mx, my, item.x, item.y, item.w, item.rowH) then
                     if item.kind == "toggle" then
                         activateToggle(item)
                     elseif item.kind == "multi" then
@@ -3663,6 +4695,16 @@ local function menuFrame(mx, my, pressed)
                         openPicker(item)
                     elseif item.kind == "playerrow" then
                         openTagChoice(item)
+                    elseif item.kind == "button" then
+                        if item.action == "loot" then
+                            loot.open = true
+                            menu.openPopup = nil
+                            menu.picker = nil
+                            menu.expanded = nil
+                            applyVisibility()
+                            layoutLootWin()
+                            refreshWidgets()
+                        end
                     elseif item.kind == "pager" then
                         collectPlayerListRoster(true)
                         if plist.pages > 1 then
@@ -3674,6 +4716,26 @@ local function menuFrame(mx, my, pressed)
                         setSliderFromMouse(item, mx)
                     end
                     return
+                end
+            end
+        end
+    end
+
+    if not menu.dragging then
+        for i = 1, #uiTabs do
+            local tab = uiTabs[i]
+            if inside(mx, my, tab.x, tab.y, tab.w, tab.h) then
+                menu.hoverTab = i
+                break
+            end
+        end
+        local atab = uiTabs[menu.tab]
+        if atab.subs then
+            for si = 1, #atab.subs do
+                local sub = atab.subs[si]
+                if inside(mx, my, sub.x, sub.y, sub.w, sub.h) then
+                    menu.hoverSub = si
+                    break
                 end
             end
         end
@@ -3691,17 +4753,37 @@ local function menuFrame(mx, my, pressed)
     local tab = uiTabs[menu.tab]
     for i = 1, #tab.items do
         local item = tab.items[i]
-        if item.kind ~= "section" and inside(mx, my, item.x, item.y - 1, item.w, (item.rowH or item.h) + 2) then
+        if item.kind ~= "section" and item.h ~= 0 and inside(mx, my, item.x, item.y - 1, item.w, (item.rowH or item.h) + 2) then
             hoverItem = item
             break
         end
     end
+    if menu.activeSlider then
+        hoverItem = menu.activeSlider
+    end
     menu.hoverItem = hoverItem
 
     if hoverItem then
-        hoverRect.Position = Vector2.new(hoverItem.x - 6, hoverItem.y - 1)
-        hoverRect.Size = Vector2.new(hoverItem.w + 12, (hoverItem.rowH or hoverItem.h) + 2)
-        hoverRect.Visible = true
+        menu.hoverRect = { x = hoverItem.x - 6, y = hoverItem.y - 1, w = hoverItem.w + 12, h = (hoverItem.rowH or hoverItem.h) + 2 }
+        menu.hoverOwner = hoverItem
+    elseif menu.expanded and menu.expanded.options then
+        local expandedHere = false
+        for i = 1, #tab.items do
+            if tab.items[i] == menu.expanded then
+                expandedHere = true
+                break
+            end
+        end
+        if expandedHere then
+            for oi = 1, #menu.expanded.options do
+                local opt = menu.expanded.options[oi]
+                if opt.hx and opt.hy and inside(mx, my, opt.hx, opt.hy, opt.hw, opt.hh) then
+                    menu.hoverRect = { x = opt.hx + 2, y = opt.hy + 2, w = opt.hw - 4, h = opt.hh - 4 }
+                    menu.hoverOwner = opt
+                    break
+                end
+            end
+        end
     end
 end
 
@@ -3744,7 +4826,9 @@ local function closeMenu()
     menu.activeSlider = nil
     menu.openPopup = nil
     menu.picker = nil
-    hoverRect.Visible = false
+    menu.resetHover()
+    popup.resetHover()
+    lootWin.resetHover()
     applyVisibility()
     layoutMenu()
     refreshWidgets()
@@ -3754,6 +4838,8 @@ local function openMenu()
     menu.visible = true
     menu.dragging = false
     menu.activeSlider = nil
+    menu.resetHover()
+    menu.animAt = nil
     layoutMenu()
     applyVisibility()
     refreshWidgets()
@@ -3782,7 +4868,9 @@ STATE.conn = RunService.RenderStepped:Connect(function()
                 lastCaptureAt = now
                 pollCapture(focused)
             end
-            hoverRect.Visible = false
+            menu.resetHover()
+            popup.resetHover()
+            lootWin.resetHover()
         elseif menu.justBound then
             menu.justBound = false
             menu.keyDown = menuDown
@@ -3826,13 +4914,15 @@ STATE.conn = RunService.RenderStepped:Connect(function()
             local pressed = ismouse1pressed() and true or false
             if menu.capturing then
                 menu.wasPressed = pressed
-                hoverRect.Visible = false
+                menu.resetHover()
             else
                 if menu.visible and focused then
                     menuFrame(mx, my, pressed)
                 else
                     menu.wasPressed = pressed
-                    hoverRect.Visible = false
+                    menu.resetHover()
+                    popup.resetHover()
+                    lootWin.resetHover()
                 end
             end
             if menu.visible or menu.capturing then
