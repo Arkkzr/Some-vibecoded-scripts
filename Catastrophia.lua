@@ -48,6 +48,7 @@ local settings = {
     menuKey = 0xA1,
     accent = "407cbe",
     menuFont = "system",
+    animOff = false,
     scoreboard = false,
     scoreboardKey = 0x09,
     scoreboardKeyMode = "toggle",
@@ -258,6 +259,7 @@ local USEFUL_ITEMS = {
     ["Seeds"] = Color3.fromRGB(210, 180, 100),
     ["Gingerbread"] = Color3.fromRGB(190, 120, 70),
     ["Grass"] = Color3.fromRGB(34, 139, 34),
+    ["Berry"] = Color3.fromRGB(200, 60, 90),
 }
 
 -- Display names for the Loot folder: event gifts + wooden building pieces
@@ -339,7 +341,7 @@ local LOOT_CATEGORIES = {
             "WaterBottle", "Steak", "Ectoplasm", "CrateKey",
             "Snowball", "XmasLights", "Seeds",
             "DarekMaly", "DarekStredni", "DarekVelky",
-            "Gingerbread",
+            "Gingerbread", "Berry",
         },
     },
 }
@@ -2042,6 +2044,10 @@ menu.hoverTab = nil
 menu.hoverSub = nil
 
 menu.animTo = function(key, target, rate, dt)
+    if settings.animOff then
+        menu.anim[key] = target
+        return target
+    end
     local cur = menu.anim[key]
     if cur == nil then
         cur = 0
@@ -2081,7 +2087,14 @@ COL.mix = menu.mix
 
 -- Animated hover plate: slides/fades toward the hovered rect instead of snapping.
 menu.animRect = function(h, target, rect, baseAlpha, dt)
-    if target then
+    if settings.animOff then
+        if target then
+            h.x, h.y, h.w, h.h, h.init = target.x, target.y, target.w, target.h, true
+            h.a = 1
+        else
+            h.a = 0
+        end
+    elseif target then
         if not h.init then
             h.x, h.y, h.w, h.h, h.init = target.x, target.y, target.w, target.h, true
         end
@@ -2235,6 +2248,7 @@ local uiTabs = {
             { kind = "toggle", label = "Protection Signs", key = "showProtectionSigns" },
             { kind = "toggle", label = "Raid Logger", key = "showRaidLogger" },
             { kind = "toggle", label = "Trip Bomb", key = "showTripBomb" },
+            { kind = "button", label = "Raid calculator", action = "raidcalc" },
             { kind = "section", label = "Players" },
             { kind = "toggle", label = "Sleepers", key = "showSleepers" },
             { kind = "toggle", label = "Sleeping Bags", key = "showSleepingBags" },
@@ -2248,6 +2262,7 @@ local uiTabs = {
             { kind = "section", label = "Interface" },
             { kind = "openpick", label = "Accent Color", key = "accent" },
             { kind = "choice", label = "Menu Font", key = "menuFont", options = menu.fontOptLabels, values = menu.fontOptValues },
+            { kind = "toggle", label = "Remove animations", key = "animOff" },
             { kind = "keybind", label = "Menu Keybind", key = "menuKey" },
         },
     },
@@ -2577,6 +2592,283 @@ for i = 1, math.max(1, #loot.roster) do
     }
 end
 
+-- ------------------------------------------------------------
+-- Raid calculator: fully local planning window (no game access).
+-- Buildings -> total dynamite -> iron / thread / gunpowder chain:
+--   1 Dynamite = 25 Iron + 25 Thread + 100 Gunpowder
+--   25 Iron = 250 IronOre (crafted in batches of 25)
+--   10 Thread = 200 Grass = 4 Grass bushes; 50 Grass per bush
+--   20 Gunpowder = 5 Fat + 10 Sulfur (crafted in batches of 20)
+--   10 Sulfur = 100 SulfurOre
+--   Fat comes from animals; a bear gives 15 Fat (best case estimate).
+-- ------------------------------------------------------------
+;(function()
+    local rc = {
+        open = false,
+        win = nil,
+        buildings = {
+            { name = "Foundation", dyn = 10 },
+            { name = "Wooden Wall", dyn = 4 },
+            { name = "Wooden Doorway", dyn = 4 },
+            { name = "Wooden Ceiling", dyn = 4 },
+            { name = "Wooden Door", dyn = 2 },
+            { name = "Stone Wall", dyn = 8 },
+            { name = "Stone Doorway", dyn = 8 },
+            { name = "Stone Ceiling", dyn = 8 },
+            { name = "Metal Door", dyn = 4 },
+        },
+        counts = {},
+        rows = {},
+        results = {},
+        values = {},
+        result = {},
+    }
+
+    rc.bg = drect(COL.panel, 21)
+    rc.titleBar = drect(COL.title, 22)
+    rc.title = dtext("Raid calculator", 13, COL.text, true, 25)
+    rc.hint = dtext("Use - / + to count, Reset to clear", 10, COL.muted, false, 25)
+    rc.close = drect(COL.track, 23)
+    rc.closeText = dtext("x", 12, COL.text, true, 25)
+    rc.hover = drect(COL.hover, 24)
+    rc.hover.Transparency = 0.35
+    rc.hov = { x = 0, y = 0, w = 0, h = 0, a = 0, init = false }
+    rc.hoverTarget = nil
+    rc.resetHover = function()
+        rc.hoverTarget = nil
+        rc.hov.a = 0
+        rc.hov.init = false
+        rc.hover.Visible = false
+    end
+    rc.headL = dtext("Buildings", 11, COL.muted, true, 25)
+    rc.headR = dtext("Resources", 11, COL.muted, true, 25)
+    rc.resetBg = drect(COL.track, 23)
+    rc.resetText = dtext("Reset", 11, COL.text, false, 25)
+
+    for i = 1, #rc.buildings do
+        rc.counts[i] = 0
+        rc.rows[i] = {
+            label = dtext(rc.buildings[i].name, 12, COL.text, false, 25),
+            cost = dtext(tostring(rc.buildings[i].dyn) .. " dyn", 11, COL.muted, false, 25),
+            minus = drect(COL.track, 23),
+            minusText = dtext("-", 12, COL.text, true, 25),
+            count = dtext("0", 12, COL.muted, true, 25),
+            plus = drect(COL.track, 23),
+            plusText = dtext("+", 12, COL.text, true, 25),
+        }
+    end
+
+    local resultDefs = {
+        { key = "dyn", label = "Dynamite", bold = true, accent = true },
+        { key = "iron", label = "Iron" },
+        { key = "ironOre", label = "Iron ore", muted = true },
+        { key = "thread", label = "Thread" },
+        { key = "grass", label = "Grass", muted = true },
+        { key = "powder", label = "Gunpowder" },
+        { key = "sulfur", label = "Sulfur", muted = true },
+        { key = "sulfurOre", label = "Sulfur ore", muted = true },
+        { key = "fat", label = "Fat", muted = true },
+    }
+    for i = 1, #resultDefs do
+        local def = resultDefs[i]
+        rc.results[i] = {
+            key = def.key,
+            bold = def.bold == true,
+            accent = def.accent == true,
+            label = dtext(def.label, 12, def.muted and COL.muted or COL.text, def.bold == true, 25),
+            value = dtext("0", 12, def.accent and COL.accent or COL.text, def.bold == true, 25),
+        }
+    end
+
+    rc.recalc = function()
+        local dyn = 0
+        for i = 1, #rc.buildings do
+            dyn = dyn + (rc.counts[i] or 0) * rc.buildings[i].dyn
+        end
+        local iron = dyn * 25
+        local ironBatches = math.ceil(iron / 25)
+        local ironOre = ironBatches * 250
+        local thread = dyn * 25
+        local threadBatches = math.ceil(thread / 10)
+        local grass = threadBatches * 200
+        local powder = dyn * 100
+        local powderBatches = math.ceil(powder / 20)
+        local fat = powderBatches * 5
+        local sulfur = powderBatches * 10
+        local sulfurOre = math.ceil(sulfur / 10) * 100
+        local function craft(n)
+            if n <= 0 then
+                return ""
+            elseif n == 1 then
+                return " (1 craft)"
+            end
+            return " (" .. tostring(n) .. " crafts)"
+        end
+        rc.result.dyn = tostring(dyn)
+        rc.result.iron = tostring(iron) .. craft(ironBatches)
+        rc.result.ironOre = tostring(ironOre)
+        rc.result.thread = tostring(thread) .. craft(threadBatches)
+        rc.result.grass = tostring(grass)
+        rc.result.powder = tostring(powder) .. craft(powderBatches)
+        rc.result.sulfur = tostring(sulfur)
+        rc.result.sulfurOre = tostring(sulfurOre)
+        rc.result.fat = tostring(fat)
+        for i = 1, #rc.results do
+            rc.values[i] = rc.result[rc.results[i].key] or ""
+        end
+    end
+
+    rc.layout = function()
+        local S = menu.S or 1
+        local vw, vh = viewX, viewY
+        if vw < 320 then
+            vw = 320
+        end
+        if vh < 240 then
+            vh = 240
+        end
+        local pad = math.floor(12 * S + 0.5)
+        local titleH = math.max(26, math.floor(32 * S + 0.5))
+        local headH = math.max(14, math.floor(20 * S + 0.5))
+        local rowH = math.max(15, math.floor(22 * S + 0.5))
+        local gap = math.floor(14 * S + 0.5)
+        local leftW = math.max(170, math.floor(208 * S + 0.5))
+        local rightW = math.max(170, math.floor(226 * S + 0.5))
+        local bodyRows = #rc.results
+        if #rc.buildings + 1 > bodyRows then
+            bodyRows = #rc.buildings + 1
+        end
+        local body = headH + bodyRows * rowH
+        local maxBody = vh - 8 - titleH - math.floor(8 * S + 0.5)
+        if body > maxBody and body > 0 and maxBody > 0 then
+            local k = maxBody / body
+            rowH = math.max(13, math.floor(rowH * k))
+            headH = math.max(13, math.floor(headH * k))
+            body = headH + bodyRows * rowH
+        end
+        local w = pad * 2 + leftW + gap + rightW
+        local h = titleH + math.floor(4 * S + 0.5) + body + math.floor(8 * S + 0.5)
+        local win = rc.win
+        if not win or win.S ~= S then
+            local ix = menu.x + menu.w + math.floor(12 * S + 0.5)
+            if ix + w > vw - 8 then
+                ix = math.floor((vw - w) / 2 + 0.5)
+            end
+            local iy = menu.y
+            if iy + h > vh - 8 then
+                iy = math.floor((vh - h) / 2 + 0.5)
+            end
+            rc.win = {
+                S = S,
+                x = ix,
+                y = iy,
+                w = w,
+                h = h,
+                dragging = false,
+                dragDX = 0,
+                dragDY = 0,
+            }
+            win = rc.win
+        end
+        win.w, win.h = w, h
+        if win.x > vw - 4 - w then
+            win.x = vw - 4 - w
+        end
+        if win.x < 4 then
+            win.x = 4
+        end
+        if win.y > vh - 4 - h then
+            win.y = vh - 4 - h
+        end
+        if win.y < 4 then
+            win.y = 4
+        end
+        local x, y = win.x, win.y
+
+        rc.bg.Position = Vector2.new(x, y)
+        rc.bg.Size = Vector2.new(w, h)
+        rc.titleBar.Position = Vector2.new(x, y)
+        rc.titleBar.Size = Vector2.new(w, titleH)
+        rc.title.Position = Vector2.new(x + pad, y + math.floor((titleH - 13 * S) / 2 + 1 * S + 0.5))
+
+        local cs = math.max(14, math.floor(18 * S + 0.5))
+        local cx = x + w - pad - cs
+        local cy = y + math.floor((titleH - cs) / 2)
+        rc.close.Position = Vector2.new(cx, cy)
+        rc.close.Size = Vector2.new(cs, cs)
+        rc.closeText.Position = Vector2.new(cx + math.floor(cs * 0.36), cy + math.floor(cs * 0.12))
+        rc.cx, rc.cy, rc.cw, rc.ch = cx, cy, cs, cs
+
+        local hintW = menu.textW(rc.hint.Text, 10, false, S)
+        rc.hint.Position = Vector2.new(cx - math.floor(10 * S + 0.5) - hintW, y + math.floor((titleH - 10 * S) / 2 + 1 * S + 0.5))
+
+        local startY = y + titleH + math.floor(4 * S + 0.5)
+        local colL = x + pad
+        local colR = colL + leftW + gap
+        rc.headL.Position = Vector2.new(colL + math.floor(2 * S + 0.5), startY + math.floor((headH - 11 * S) / 2 + 0.5))
+        rc.headR.Position = Vector2.new(colR + math.floor(2 * S + 0.5), startY + math.floor((headH - 11 * S) / 2 + 0.5))
+
+        local box = math.max(12, math.floor(17 * S + 0.5))
+        local fieldW = math.max(22, math.floor(30 * S + 0.5))
+        for i = 1, #rc.buildings do
+            local r = rc.rows[i]
+            local ry = startY + headH + (i - 1) * rowH
+            r.rx, r.ry, r.rw, r.rh = colL, ry, leftW, rowH
+            r.label.Position = Vector2.new(colL + math.floor(3 * S + 0.5), ry + math.floor((rowH - 12 * S) / 2 + 0.5))
+            local plusX = colL + leftW - box
+            local minusX = plusX - math.floor(3 * S + 0.5) - fieldW - math.floor(3 * S + 0.5) - box
+            local by = ry + math.floor((rowH - box) / 2)
+            r.minus.Position = Vector2.new(minusX, by)
+            r.minus.Size = Vector2.new(box, box)
+            r.plus.Position = Vector2.new(plusX, by)
+            r.plus.Size = Vector2.new(box, box)
+            r.minusHit = { x = minusX - 2, y = ry, w = box + 4, h = rowH }
+            r.plusHit = { x = plusX - 2, y = ry, w = box + 4, h = rowH }
+            local fieldX = minusX + box + math.floor(3 * S + 0.5)
+            r.countCx = fieldX + math.floor(fieldW / 2)
+            r.countY = ry + math.floor((rowH - 12 * S) / 2 + 0.5)
+            r.countLabel = nil
+            local tw = menu.textW(r.minusText.Text, 12, true, S)
+            r.minusText.Position = Vector2.new(minusX + math.floor((box - tw) / 2 + 0.5), ry + math.floor((rowH - 12 * S) / 2 + 0.5))
+            tw = menu.textW(r.plusText.Text, 12, true, S)
+            r.plusText.Position = Vector2.new(plusX + math.floor((box - tw) / 2 + 0.5), ry + math.floor((rowH - 12 * S) / 2 + 0.5))
+            local costW = menu.textW(r.cost.Text, 11, false, S)
+            r.cost.Position = Vector2.new(minusX - math.floor(6 * S + 0.5) - costW, ry + math.floor((rowH - 11 * S) / 2 + 1 * S + 0.5))
+        end
+
+        local rsH = math.max(14, math.floor(20 * S + 0.5))
+        if rsH > rowH - math.floor(2 * S + 0.5) then
+            rsH = math.max(12, rowH - math.floor(2 * S + 0.5))
+        end
+        local rsW = math.max(56, math.floor(76 * S + 0.5))
+        local rsX = colL + math.floor(2 * S + 0.5)
+        local rsY = startY + headH + #rc.buildings * rowH + math.floor(2 * S + 0.5)
+        local bodyEnd = startY + headH + bodyRows * rowH
+        if rsY + rsH > bodyEnd then
+            rsY = bodyEnd - rsH
+        end
+        rc.resetBg.Position = Vector2.new(rsX, rsY)
+        rc.resetBg.Size = Vector2.new(rsW, rsH)
+        local rtw = menu.textW(rc.resetText.Text, 11, false, S)
+        rc.resetText.Position = Vector2.new(rsX + math.floor((rsW - rtw) / 2 + 0.5), rsY + math.floor((rsH - 11 * S) / 2 + 1 * S + 0.5))
+        rc.resetHit = { x = colL, y = rsY, w = rsW + 4, h = rsH }
+
+        for i = 1, #rc.results do
+            local r = rc.results[i]
+            local ry = startY + headH + (i - 1) * rowH
+            r.ry = ry
+            r.rh = rowH
+            r.label.Position = Vector2.new(colR + math.floor(3 * S + 0.5), ry + math.floor((rowH - 12 * S) / 2 + 0.5))
+            r.valueRight = colR + rightW - math.floor(3 * S + 0.5)
+            r.valueY = ry + math.floor((rowH - 12 * S) / 2 + 0.5)
+            r.shown = nil
+        end
+    end
+
+    rc.recalc()
+    menu.raidCalc = rc
+end)()
+
 menu.applyFont()
 
 local function syncMulti(w)
@@ -2733,6 +3025,35 @@ local function applyVisibility()
         r.text.Visible = false
         r.swatch.Visible = false
         r.box.Visible = false
+    end
+
+    local rc = menu.raidCalc
+    local rw = v and rc.open
+    rc.bg.Visible = rw
+    rc.titleBar.Visible = rw
+    rc.title.Visible = rw
+    rc.hint.Visible = rw
+    rc.close.Visible = rw
+    rc.closeText.Visible = rw
+    rc.hover.Visible = false
+    rc.headL.Visible = rw
+    rc.headR.Visible = rw
+    rc.resetBg.Visible = rw
+    rc.resetText.Visible = rw
+    for i = 1, #rc.rows do
+        local r = rc.rows[i]
+        r.label.Visible = false
+        r.cost.Visible = false
+        r.minus.Visible = false
+        r.minusText.Visible = false
+        r.count.Visible = false
+        r.plus.Visible = false
+        r.plusText.Visible = false
+    end
+    for i = 1, #rc.results do
+        local r = rc.results[i]
+        r.label.Visible = false
+        r.value.Visible = false
     end
 end
 
@@ -3282,6 +3603,7 @@ local function layoutMenu()
     layoutPopup()
     layoutPicker()
     layoutLootWin()
+    menu.raidCalc.layout()
 end
 
 local function refreshWidgets()
@@ -3624,6 +3946,54 @@ local function refreshWidgets()
                 r.nameLabel = nil
                 r.swatchKey = nil
                 r.swx = nil
+            end
+        end
+    end
+
+    local rc = menu.raidCalc
+    if rc.open then
+        menu.animRect(rc.hov, (menu.visible and rc.hoverTarget) or nil, rc.hover, 0.35, dt)
+        local show = menu.visible
+        rc.headL.Visible = show
+        rc.headR.Visible = show
+        rc.resetBg.Visible = show
+        rc.resetText.Visible = show
+        for i = 1, #rc.rows do
+            local r = rc.rows[i]
+            r.label.Visible = show
+            r.cost.Visible = show
+            r.minus.Visible = show
+            r.minusText.Visible = show
+            r.count.Visible = show
+            r.plus.Visible = show
+            r.plusText.Visible = show
+            local c = rc.counts[i] or 0
+            local cs = tostring(c)
+            if r.countLabel ~= cs then
+                r.countLabel = cs
+                r.count.Text = cs
+                r.count.Position = Vector2.new(r.countCx - math.floor(menu.textW(cs, 12, true, S) / 2 + 0.5), r.countY)
+            end
+            local ck = tostring(c > 0) .. "|" .. accKey .. "|" .. menu.fontActive
+            if r.countKey ~= ck then
+                r.countKey = ck
+                r.count.Color = c > 0 and COL.accent or COL.muted
+            end
+        end
+        for i = 1, #rc.results do
+            local r = rc.results[i]
+            r.label.Visible = show
+            r.value.Visible = show
+            local txt = rc.values[i] or ""
+            local vk = txt .. "|" .. accKey .. "|" .. menu.fontActive
+            if r.shown ~= vk then
+                r.shown = vk
+                r.value.Text = txt
+                local vw = menu.textW(txt, 12, r.bold, S)
+                r.value.Position = Vector2.new(r.valueRight - vw, r.valueY)
+                if r.accent then
+                    r.value.Color = COL.accent
+                end
             end
         end
     end
@@ -4343,6 +4713,7 @@ local function menuFrame(mx, my, pressed)
     if menu.picker then
         local pk = menu.picker
         lootWin.hoverTarget = nil
+        menu.raidCalc.hoverTarget = nil
         if clicked then
             if inside(mx, my, pk.x, pk.y, pk.w, pk.h) then
                 local chs = { "r", "g", "b" }
@@ -4371,6 +4742,119 @@ local function menuFrame(mx, my, pressed)
                 dirty = true
             end
         end
+        return
+    end
+
+    local rc = menu.raidCalc
+    if rc.open then
+        local win = rc.win
+        if clicked then
+            if win and inside(mx, my, win.x, win.y, win.w, win.h) then
+                if rc.cx and inside(mx, my, rc.cx, rc.cy, rc.cw, rc.ch) then
+                    rc.open = false
+                    win.dragging = false
+                    rc.resetHover()
+                    applyVisibility()
+                    refreshWidgets()
+                    return
+                end
+                if inside(mx, my, win.x, win.y, win.w, math.max(26, math.floor(32 * S + 0.5))) then
+                    win.dragging = true
+                    win.dragDX = mx - win.x
+                    win.dragDY = my - win.y
+                    rc.resetHover()
+                    return
+                end
+                if rc.resetHit and inside(mx, my, rc.resetHit.x, rc.resetHit.y, rc.resetHit.w, rc.resetHit.h) then
+                    for i = 1, #rc.buildings do
+                        rc.counts[i] = 0
+                    end
+                    rc.recalc()
+                    rc.hoverTarget = { x = rc.resetHit.x + 2, y = rc.resetHit.y, w = rc.resetHit.w - 4, h = rc.resetHit.h }
+                    refreshWidgets()
+                    return
+                end
+                for i = 1, #rc.rows do
+                    local r = rc.rows[i]
+                    if r.plusHit and inside(mx, my, r.plusHit.x, r.plusHit.y, r.plusHit.w, r.plusHit.h) then
+                        local c = (rc.counts[i] or 0) + 1
+                        if c > 999 then
+                            c = 999
+                        end
+                        rc.counts[i] = c
+                        rc.recalc()
+                        rc.hoverTarget = { x = r.rx - 2, y = r.ry - 1, w = r.rw + 4, h = r.rh + 2 }
+                        refreshWidgets()
+                        return
+                    end
+                    if r.minusHit and inside(mx, my, r.minusHit.x, r.minusHit.y, r.minusHit.w, r.minusHit.h) then
+                        local c = (rc.counts[i] or 0) - 1
+                        if c < 0 then
+                            c = 0
+                        end
+                        rc.counts[i] = c
+                        rc.recalc()
+                        rc.hoverTarget = { x = r.rx - 2, y = r.ry - 1, w = r.rw + 4, h = r.rh + 2 }
+                        refreshWidgets()
+                        return
+                    end
+                end
+                return
+            else
+                rc.open = false
+                if win then
+                    win.dragging = false
+                end
+                rc.resetHover()
+                applyVisibility()
+                refreshWidgets()
+                return
+            end
+        end
+        if win and win.dragging then
+            rc.hoverTarget = nil
+            if pressed then
+                local nx = mx - win.dragDX
+                local ny = my - win.dragDY
+                local vw, vh = viewX, viewY
+                if nx > vw - 4 - win.w then
+                    nx = vw - 4 - win.w
+                end
+                if nx < 4 then
+                    nx = 4
+                end
+                if ny > vh - 4 - win.h then
+                    ny = vh - 4 - win.h
+                end
+                if ny < 4 then
+                    ny = 4
+                end
+                if nx ~= win.x or ny ~= win.y then
+                    win.x = nx
+                    win.y = ny
+                    rc.layout()
+                end
+            else
+                win.dragging = false
+            end
+        end
+        local target = nil
+        if win and not win.dragging then
+            if rc.cx and inside(mx, my, rc.cx - 2, rc.cy - 2, rc.cw + 4, rc.ch + 4) then
+                target = { x = rc.cx - 2, y = rc.cy - 2, w = rc.cw + 4, h = rc.ch + 4 }
+            elseif rc.resetHit and inside(mx, my, rc.resetHit.x, rc.resetHit.y, rc.resetHit.w, rc.resetHit.h) then
+                target = { x = rc.resetHit.x + 2, y = rc.resetHit.y, w = rc.resetHit.w - 4, h = rc.resetHit.h }
+            else
+                for i = 1, #rc.rows do
+                    local r = rc.rows[i]
+                    if inside(mx, my, r.rx, r.ry, r.rw, r.rh) then
+                        target = { x = r.rx - 2, y = r.ry - 1, w = r.rw + 4, h = r.rh + 2 }
+                        break
+                    end
+                end
+            end
+        end
+        rc.hoverTarget = target
         return
     end
 
@@ -4698,11 +5182,23 @@ local function menuFrame(mx, my, pressed)
                     elseif item.kind == "button" then
                         if item.action == "loot" then
                             loot.open = true
+                            menu.raidCalc.open = false
+                            menu.raidCalc.resetHover()
                             menu.openPopup = nil
                             menu.picker = nil
                             menu.expanded = nil
                             applyVisibility()
                             layoutLootWin()
+                            refreshWidgets()
+                        elseif item.action == "raidcalc" then
+                            menu.raidCalc.open = true
+                            loot.open = false
+                            lootWin.resetHover()
+                            menu.openPopup = nil
+                            menu.picker = nil
+                            menu.expanded = nil
+                            applyVisibility()
+                            menu.raidCalc.layout()
                             refreshWidgets()
                         end
                     elseif item.kind == "pager" then
@@ -4829,6 +5325,7 @@ local function closeMenu()
     menu.resetHover()
     popup.resetHover()
     lootWin.resetHover()
+    menu.raidCalc.resetHover()
     applyVisibility()
     layoutMenu()
     refreshWidgets()
@@ -4839,6 +5336,7 @@ local function openMenu()
     menu.dragging = false
     menu.activeSlider = nil
     menu.resetHover()
+    menu.raidCalc.resetHover()
     menu.animAt = nil
     layoutMenu()
     applyVisibility()
@@ -4871,6 +5369,7 @@ STATE.conn = RunService.RenderStepped:Connect(function()
             menu.resetHover()
             popup.resetHover()
             lootWin.resetHover()
+            menu.raidCalc.resetHover()
         elseif menu.justBound then
             menu.justBound = false
             menu.keyDown = menuDown
@@ -4923,6 +5422,7 @@ STATE.conn = RunService.RenderStepped:Connect(function()
                     menu.resetHover()
                     popup.resetHover()
                     lootWin.resetHover()
+                    menu.raidCalc.resetHover()
                 end
             end
             if menu.visible or menu.capturing then
