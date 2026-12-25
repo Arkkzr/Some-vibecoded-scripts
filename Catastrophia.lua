@@ -33,6 +33,7 @@ local settings = {
     doorMaxDistance = 500,
     resourceFilter = {},
     animalFilter = {},
+    monsterFilter = {},
     showPlayers = false,
     playerName = true,
     playerBox = true,
@@ -66,6 +67,13 @@ local settings = {
     colorResBarrel = "ff8c00",
     colorResGoldenBerry = "ffcd28",
     colorResGrass = "228b22",
+    colorAnimalPig = "ffb6c1",
+    colorAnimalWolf = "c8c8c8",
+    colorAnimalBear = "8b4513",
+    colorAnimalAlligator = "009600",
+    colorAnimalChicken = "ffc864",
+    colorMonsterZombie = "90ee90",
+    colorMonsterGhost = "c8c8c8",
 }
 
 local SAVE_FILE = "Catastrophia_saved_settings.txt"
@@ -174,11 +182,23 @@ local ANIMAL_COLORS = {
     ["Alligator"] = Color3.fromRGB(0, 150, 0),
     ["Chicken"] = Color3.fromRGB(255, 200, 100),
 }
+ANIMAL_COLORS.keys = {
+    ["Pig"] = "colorAnimalPig",
+    ["Wolf"] = "colorAnimalWolf",
+    ["Bear"] = "colorAnimalBear",
+    ["Alligator"] = "colorAnimalAlligator",
+    ["Chicken"] = "colorAnimalChicken",
+}
 
 local MONSTER_COLORS = {
     ["Zombie"] = Color3.fromRGB(144, 238, 144),
     ["Ghost"] = Color3.fromRGB(200, 200, 200),
 }
+MONSTER_COLORS.keys = {
+    ["Zombie"] = "colorMonsterZombie",
+    ["Ghost"] = "colorMonsterGhost",
+}
+MONSTER_COLORS.options = { "Zombie", "Ghost" }
 
 local RESOURCE_COLORS = {
     ["StoneOre"] = Color3.fromRGB(200, 200, 200),
@@ -260,6 +280,9 @@ local USEFUL_ITEMS = {
     ["Gingerbread"] = Color3.fromRGB(190, 120, 70),
     ["Grass"] = Color3.fromRGB(34, 139, 34),
     ["Berry"] = Color3.fromRGB(200, 60, 90),
+    ["Meat"] = Color3.fromRGB(220, 90, 90),
+    ["Fat"] = Color3.fromRGB(240, 230, 170),
+    ["Hide"] = Color3.fromRGB(150, 100, 60),
 }
 
 -- Display names for the Loot folder: event gifts + wooden building pieces
@@ -315,7 +338,7 @@ local LOOT_CATEGORIES = {
     {
         name = "Materials",
         items = {
-            "Cloth", "String", "Bandage", "Medkit", "Gunpowder", "Iron", "Sulfur",
+            "Cloth", "String", "Bandage", "Medkit", "Gunpowder", "Fat", "Hide", "Iron", "Sulfur",
             "Stone", "Wood", "IronOre", "SulfurOre", "Grass",
         },
     },
@@ -338,7 +361,7 @@ local LOOT_CATEGORIES = {
     {
         name = "Other",
         items = {
-            "WaterBottle", "Steak", "Ectoplasm", "CrateKey",
+            "WaterBottle", "Steak", "Meat", "Ectoplasm", "CrateKey",
             "Snowball", "XmasLights", "Seeds",
             "DarekMaly", "DarekStredni", "DarekVelky",
             "Gingerbread", "Berry",
@@ -608,15 +631,10 @@ local function modelUserId(model)
     if type(raw) ~= "string" then
         return nil
     end
-    local id = string.match(raw, "^%s*(%d+)%s*$")
-    if id then
-        return id
-    end
-    id = string.match(raw, "(%d%d%d%d%d%d*)")
-    if id then
-        return id
-    end
-    return nil
+    -- Only a model named ENTIRELY by digits is a UserId. Never pull a digit
+    -- run out of a username: names like "alexei90981" would otherwise be
+    -- resolved as some unrelated (possibly online) account.
+    return string.match(raw, "^%s*(%d+)%s*$")
 end
 
 local function playerLabel(model, fallback)
@@ -1036,7 +1054,16 @@ local function rebuildTargets()
                 if matchesFilter(animalType, settings.animalFilter) then
                     local part = partFrom(animal, "AnimalMesh")
                     if part then
-                        addTarget(part, animalType, ANIMAL_COLORS[animalType] or Color3.fromRGB(255, 200, 100), true)
+                        local def = ANIMAL_COLORS[animalType]
+                        local dr, dg, db = 255, 200, 100
+                        if def then
+                            dr = math.floor(def.R * 255 + 0.5)
+                            dg = math.floor(def.G * 255 + 0.5)
+                            db = math.floor(def.B * 255 + 0.5)
+                        end
+                        local ck = ANIMAL_COLORS.keys[animalType]
+                        local cr, cg, cb = parseHexColor(ck and settings[ck], dr, dg, db)
+                        addTarget(part, animalType, Color3.fromRGB(cr, cg, cb), true)
                     end
                 end
             end
@@ -1072,8 +1099,17 @@ local function rebuildTargets()
                 local monster = kids[i]
                 local monsterName = monster.Name
                 local part = partFrom(monster, "HumanoidRootPart")
-                if part and monsterName then
-                    addTarget(part, monsterName, MONSTER_COLORS[monsterName] or Color3.fromRGB(255, 255, 255), true)
+                if part and monsterName and matchesFilter(monsterName, settings.monsterFilter) then
+                    local def = MONSTER_COLORS[monsterName]
+                    local dr, dg, db = 255, 255, 255
+                    if def then
+                        dr = math.floor(def.R * 255 + 0.5)
+                        dg = math.floor(def.G * 255 + 0.5)
+                        db = math.floor(def.B * 255 + 0.5)
+                    end
+                    local ck = MONSTER_COLORS.keys[monsterName]
+                    local cr, cg, cb = parseHexColor(ck and settings[ck], dr, dg, db)
+                    addTarget(part, monsterName, Color3.fromRGB(cr, cg, cb), true)
                 end
             end
         end
@@ -1447,9 +1483,11 @@ local function tagStyle(tag)
     return nil, nil
 end
 
--- Maps UserId -> Roblox name so characters named by id resolve exactly like
--- the entries from game.Players. Keeps one consistent name for tags.
-local umap = { names = {}, at = 0 }
+-- Maps online players to their Character models and UserId -> name, so a
+-- character is labelled from the Player object even if the game renames the
+-- model incorrectly. Keeps one consistent name for tags.
+local umap = { names = {}, chars = {}, at = 0 }
+umap.playerOf = setmetatable({}, { __mode = "k" })
 local function refreshUserIdNames(force)
     local now = tick()
     if not force and now - umap.at < 2 then
@@ -1457,31 +1495,66 @@ local function refreshUserIdNames(force)
     end
     umap.at = now
     local map = {}
+    local chars = {}
     local okP, players = pcall(function()
         return game.Players:GetPlayers()
     end)
     if okP and type(players) == "table" then
         for i = 1, #players do
-            local okId, uid = pcall(function()
-                return players[i].UserId
-            end)
+            local p = players[i]
             local okN, nm = pcall(function()
-                return players[i].Name
+                return p.Name
             end)
-            if okId and okN and type(uid) == "number" and type(nm) == "string" and nm ~= "" then
-                map[tostring(uid)] = nm
+            if okN and type(nm) == "string" and nm ~= "" then
+                local okId, uid = pcall(function()
+                    return p.UserId
+                end)
+                if okId and type(uid) == "number" then
+                    map[tostring(uid)] = nm
+                end
+                local okC, ch = pcall(function()
+                    return p.Character
+                end)
+                if okC and ch then
+                    chars[ch] = nm
+                end
             end
         end
     end
     umap.names = map
+    umap.chars = chars
 end
 
 local function characterLabel(model)
+    -- 1) Model is an online player's real character: Player.Name is the truth.
+    local nm = umap.chars[model]
+    if nm then
+        return nm
+    end
+    local cached = umap.playerOf[model]
+    if cached then
+        return cached
+    elseif cached == nil then
+        local okP, pl = pcall(function()
+            return game.Players:GetPlayerFromCharacter(model)
+        end)
+        if okP and pl then
+            local okN, pnm = pcall(function()
+                return pl.Name
+            end)
+            if okN and type(pnm) == "string" and pnm ~= "" then
+                umap.playerOf[model] = pnm
+                return pnm
+            end
+        end
+        umap.playerOf[model] = false
+    end
+    -- 2) UserId-named model (sleepers / sleeping bags / offline bodies).
     local id = modelUserId(model)
     if id then
-        local nm = umap.names[id]
-        if nm then
-            return nm
+        local nm2 = umap.names[id]
+        if nm2 then
+            return nm2
         end
     end
     return playerLabel(model, model.Name)
@@ -1703,7 +1776,8 @@ local function renderPlayers(now)
 
         for i = 1, #kids do
             local model = kids[i]
-            if model ~= myChar and model.Name ~= localName then
+            local label = characterLabel(model)
+            if model ~= myChar and label ~= localName then
                 local part = model:FindFirstChild("HumanoidRootPart")
                 if part and part.Parent then
                     local pos = part.Position
@@ -1722,7 +1796,6 @@ local function renderPlayers(now)
                                     local ui = playerUI[used]
                                     if ui then
                                         local dist = dSq and math.sqrt(dSq) or 0
-                                        local label = characterLabel(model)
                                         local tag = getPlayerTag(label)
                                         local tcol, tkey = tagStyle(tag)
                                         if tcol then
@@ -2212,8 +2285,9 @@ local uiTabs = {
                     { kind = "section", label = "Mobs" },
                     { kind = "toggle", label = "Soldiers", key = "showSoldiers", colorKey = "colorSoldier" },
                     { kind = "toggle", label = "Animals", key = "showAnimals" },
-                    { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS },
+                    { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS, colorKeys = ANIMAL_COLORS.keys },
                     { kind = "toggle", label = "Monsters", key = "showMonsters" },
+                    { kind = "multi", label = "Monster Types", key = "monsterFilter", options = MONSTER_COLORS.options, colorKeys = MONSTER_COLORS.keys },
                 },
             },
             {
@@ -4169,8 +4243,8 @@ local function collectScoreboardEntries()
             return model.Name
         end)
         if okName and type(mname) == "string" and mname ~= "" then
-            local isLocal = (model == myChar) or (localName ~= nil and mname == localName)
             local lbl = characterLabel(model)
+            local isLocal = (model == myChar) or (localName ~= nil and lbl == localName)
             local online = isLocal or (not havePlayerList) or valid[string.lower(lbl)] == true
             if online and ((not isLocal) or settings.scoreboardLocal == true) then
                 local hum = nil
