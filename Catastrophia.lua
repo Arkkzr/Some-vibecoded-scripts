@@ -53,12 +53,11 @@ local settings = {
     langScope = { "Menu", "ESP" },
     animOff = false,
     scoreboard = false,
-    scoreboardKey = 0x09,
-    scoreboardKeyMode = "toggle",
     scoreboardLocal = true,
     funcBinds = "",
     bindListX = 24,
     bindListY = 140,
+    showBindList = true,
     colorScoreboardLocal = "ff8c42",
     lootColors = {},
     lootHidden = {},
@@ -2059,11 +2058,6 @@ do
     elseif k == 0x12 then
         settings.menuKey = 0xA4
     end
-
-    local sk = settings.scoreboardKey
-    if type(sk) ~= "number" or (sk ~= 0x05 and sk ~= 0x06 and (sk < 8 or sk > 254)) then
-        settings.scoreboardKey = 0x09
-    end
 end
 
 local function colorToHex(r, g, b)
@@ -2152,7 +2146,8 @@ menu.ru = {
     ["Language"] = "Язык", ["English"] = "English",
     ["Translation"] = "Перевод", ["Menu"] = "Меню", ["ESP"] = "ESP",
     ["Always"] = "Всегда", ["Key"] = "Клавиша", ["Type"] = "Тип", ["Unbound"] = "Не назначена",
-    ["Keybinds"] = "Клавиши",
+    ["Keybinds"] = "Клавиши", ["Scoreboard"] = "Скорборд", ["Keybind list"] = "Список клавиш",
+    ["Show in list"] = "Показывать в списке",
     ["Forbidden key"] = "Клавиша запрещена", ["Menu key"] = "Клавиша меню",
     ["Door"] = "Дверь", ["Soldier"] = "Солдат", ["Sleeper"] = "Спящий", ["Sleeping bag"] = "Спальник", ["Animal"] = "Животное",
     [" HP"] = " ХП", ["m"] = "м", ["HP: "] = "ХП: ",
@@ -2402,14 +2397,13 @@ local uiTabs = {
                 items = {
                     {
                         kind = "toggle",
-                        label = "Scaleform UI",
+                        label = "Scoreboard",
                         key = "scoreboard",
                         options = {
                             { label = "Local player", key = "scoreboardLocal", colorKey = "colorScoreboardLocal" },
                         },
                     },
-                    { kind = "keybind", label = "Keybind", key = "scoreboardKey" },
-                    { kind = "choice", label = "Keybind Type", key = "scoreboardKeyMode", options = { "Toggle", "Hold" }, values = { "toggle", "hold" } },
+                    { kind = "toggle", label = "Keybind list", key = "showBindList" },
                 },
             },
         },
@@ -2496,7 +2490,7 @@ end
             local list = groups[gi].items
             for ii = 1, #list do
                 local item = list[ii]
-                if item.kind == "toggle" and item.key and item.key ~= "scoreboard" then
+                if item.kind == "toggle" and item.key and item.key ~= "showBindList" then
                     items[#items + 1] = item
                 end
             end
@@ -2504,10 +2498,10 @@ end
     end
     menu.bindItems = items
     for i = 1, #items do
-        menu.binds[items[i].key] = { vk = 0, type = "always", on = false, down = false, prev = false }
+        menu.binds[items[i].key] = { vk = 0, type = "always", on = false, down = false, prev = false, show = true }
     end
     for token in string.gmatch(tostring(settings.funcBinds or ""), "[^,]+") do
-        local k, vk, ty = string.match(token, "^([%w_]+):(%d+):([ath])")
+        local k, vk, ty, fl = string.match(token, "^([%w_]+):(%d+):([ath]):?([%w]*)")
         if k and menu.binds[k] then
             local b = menu.binds[k]
             vk = tonumber(vk) or 0
@@ -2516,6 +2510,7 @@ end
             end
             b.vk = vk
             b.type = ty == "t" and "toggle" or (ty == "h" and "hold" or "always")
+            b.show = fl ~= "0"
         end
     end
 end)()
@@ -2527,7 +2522,8 @@ menu.saveBinds = function()
         local b = menu.binds[key]
         if b then
             local tl = b.type == "toggle" and "t" or (b.type == "hold" and "h" or "a")
-            parts[#parts + 1] = key .. ":" .. tostring(b.vk or 0) .. ":" .. tl
+            local sl = b.show == false and "0" or "1"
+            parts[#parts + 1] = key .. ":" .. tostring(b.vk or 0) .. ":" .. tl .. ":" .. sl
         end
     end
     settings.funcBinds = table.concat(parts, ",")
@@ -2838,6 +2834,8 @@ menu.bpUI.lblKey = dtext("Key", 12, COL.muted, false, 42)
 menu.bpUI.keyBg = drect(COL.track, 42)
 menu.bpUI.keyVal = dtext("Unbound", 12, COL.text, false, 43)
 menu.bpUI.lblType = dtext("Type", 12, COL.muted, false, 42)
+menu.bpUI.lblShow = dtext("Show in list", 12, COL.muted, false, 42)
+menu.bpUI.showBg = drect(COL.track, 42)
 menu.bpUI.hint = dtext("Click outside to close", 10, COL.muted, false, 42)
 menu.bpUI.typeBtns = {}
 for i = 1, 3 do
@@ -2853,6 +2851,8 @@ menu.setBindPopVisible = function(v)
     menu.bpUI.keyBg.Visible = v
     menu.bpUI.keyVal.Visible = v
     menu.bpUI.lblType.Visible = v
+    menu.bpUI.lblShow.Visible = v
+    menu.bpUI.showBg.Visible = v
     menu.bpUI.hint.Visible = v
     for i = 1, #menu.bpUI.typeBtns do
         menu.bpUI.typeBtns[i].bg.Visible = v
@@ -2874,7 +2874,7 @@ menu.layoutBindPop = function()
     local pad = math.floor(10 * S + 0.5)
     local px = item.x
     local pw = item.w
-    local ph = headerH + rowH * 2 + hintH
+    local ph = headerH + rowH * 3 + hintH
     local py = item.y + item.h + math.floor(2 * S + 0.5)
     if py + ph > viewY - 2 then
         py = item.y - ph - math.floor(2 * S + 0.5)
@@ -2891,6 +2891,7 @@ menu.layoutBindPop = function()
     menu.bpUI.title.Text = menu.tr(item.label) .. " - " .. menu.tr("Keybind")
     menu.bpUI.lblKey.Text = menu.tr("Key")
     menu.bpUI.lblType.Text = menu.tr("Type")
+    menu.bpUI.lblShow.Text = menu.tr("Show in list")
     menu.bpUI.hint.Text = menu.tr("Click outside to close")
     menu.bpUI.title.Position = Vector2.new(px + pad, py + math.floor(6 * S + 0.5))
 
@@ -2923,6 +2924,17 @@ menu.layoutBindPop = function()
         btn.text.Position = Vector2.new(bx + math.floor((bw - tw) / 2 + 0.5), y2 + textOff)
     end
 
+    local y3 = rowY(3)
+    local fbShow = menu.binds[pop.key]
+    local showOn = fbShow and fbShow.show ~= false
+    local check = math.max(8, math.floor(13 * S + 0.5))
+    menu.bpUI.lblShow.Position = Vector2.new(px + pad, y3 + textOff)
+    menu.bpUI.showBg.Position = Vector2.new(px + pw - pad - check, y3 + math.floor((rowH - check) / 2))
+    menu.bpUI.showBg.Size = Vector2.new(check, check)
+    menu.bpUI.showHit = { x = px + pad, y = y3, w = pw - pad * 2, h = rowH }
+    menu.bpUI.showBg.Color = showOn and COL.accent or COL.track
+    menu.bpUI.showCk = tostring(showOn) .. "|" .. tostring(COL.accentKey)
+
     menu.bpUI.hint.Position = Vector2.new(px + pad, py + ph - hintH + math.floor(4 * S + 0.5))
 end
 
@@ -2930,11 +2942,11 @@ end
 menu.blUI = { rows = {} }
 menu.blUI.bg = drect(COL.panel, 58)
 menu.blUI.titleBar = drect(COL.title, 59)
-menu.blUI.title = dtext("Keybinds", 13, COL.text, true, 62)
+menu.blUI.title = dtext("Keybind list", 12, COL.text, true, 62)
 for i = 1, math.max(1, #menu.bindItems) do
     menu.blUI.rows[i] = {
         bar = drect(COL.accent, 61),
-        text = dtext("", 12, COL.text, false, 62),
+        text = dtext("", 11, COL.text, false, 62),
     }
 end
 menu.bindList = {
@@ -2957,13 +2969,13 @@ menu.updateBindList = function()
     for i = 1, #menu.bindItems do
         local item = menu.bindItems[i]
         local b = menu.binds[item.key]
-        if b and b.vk and b.vk ~= 0 and STATE.bindActive(item.key) then
+        if b and b.vk and b.vk ~= 0 and b.show ~= false and STATE.bindActive(item.key) then
             entries[#entries + 1] = { item = item, b = b }
         end
     end
     list.entries = entries
     local n = #entries
-    local show = n > 0
+    local show = settings.showBindList == true and (n > 0 or menu.visible)
     list.visible = show
     menu.blUI.bg.Visible = show
     menu.blUI.titleBar.Visible = show
@@ -2978,10 +2990,10 @@ menu.updateBindList = function()
         list.w, list.h = 0, 0
         return
     end
-    local pad = 10
-    local rowH = 24
-    local titleH = 26
-    local titleText = menu.tr("Keybinds")
+    local pad = 9
+    local rowH = 21
+    local titleH = 24
+    local titleText = menu.tr("Keybind list")
     if menu.blUI.title.Text ~= titleText then
         menu.blUI.title.Text = titleText
     end
@@ -2989,17 +3001,17 @@ menu.updateBindList = function()
         menu.blUI.fontKey = menu.fontActive
         menu.blUI.title.Font = menu.fontBold
     end
-    local maxW = menu.textW(titleText, 13, true, 1)
+    local maxW = menu.textW(titleText, 12, true, 1)
     for i = 1, n do
         local e = entries[i]
         local txt = menu.tr(e.item.label) .. "  [" .. keyName(e.b.vk) .. "]"
-        local tw = menu.textW(txt, 12, false, 1)
+        local tw = menu.textW(txt, 11, false, 1)
         if tw > maxW then
             maxW = tw
         end
     end
-    local w = math.ceil(maxW) + pad * 2 + 8
-    local h = titleH + n * rowH + 4
+    local w = math.ceil(maxW) + pad * 2 + 6
+    local h = titleH + n * rowH + 2
     local vw, vh = viewX, viewY
     if list.x > vw - 4 - w then
         list.x = vw - 4 - w
@@ -3032,10 +3044,10 @@ menu.updateBindList = function()
             row.shown = ck
             row.text.Text = txt
             row.text.Font = menu.fontRegular
-            row.text.Position = Vector2.new(x + pad + 7, ry + 6)
+            row.text.Position = Vector2.new(x + pad + 6, ry + 4)
             row.text.Color = active and COL.accent or COL.text
-            row.bar.Position = Vector2.new(x + pad, ry + 5)
-            row.bar.Size = Vector2.new(3, rowH - 10)
+            row.bar.Position = Vector2.new(x + pad, ry + 4)
+            row.bar.Size = Vector2.new(2, rowH - 8)
             row.bar.Color = active and COL.accent or COL.track
         end
     end
@@ -4740,6 +4752,12 @@ local function refreshWidgets()
                     btn.text.Color = sel and COL.white or COL.text
                 end
             end
+            local showOn = fb.show ~= false
+            local showCk = tostring(showOn) .. "|" .. accKey
+            if menu.bpUI.showCk ~= showCk then
+                menu.bpUI.showCk = showCk
+                menu.bpUI.showBg.Color = showOn and COL.accent or COL.track
+            end
         end
     end
 
@@ -4945,14 +4963,14 @@ local function collectScoreboardEntries()
 end
 
 local function renderScoreboard(now)
-    if settings.scoreboard ~= true then
+    if not STATE.bindActive("scoreboard") then
         sbd.open = false
         hideScoreboard()
         return
     end
     if not sbd.open then
-        hideScoreboard()
-        return
+        sbd.open = true
+        sbd.lastUpdate = 0
     end
     if sbd.visible and now - sbd.lastUpdate < 0.1 then
         return
@@ -5465,7 +5483,6 @@ local function pollCapture(focused)
                         menu.captureBind = nil
                         menu.justBound = true
                         menu.keyDown = true
-                        sbd.keyDown = true
                         layoutMenu()
                         refreshWidgets()
                     end
@@ -5479,7 +5496,6 @@ local function pollCapture(focused)
                     menu.captureKey = nil
                     menu.justBound = true
                     menu.keyDown = true
-                    sbd.keyDown = true
                     layoutMenu()
                     refreshWidgets()
                     return
@@ -5533,6 +5549,13 @@ local function menuFrame(mx, my, pressed, rightPressed)
             end
             if menu.bpUI.keyHit and inside(mx, my, menu.bpUI.keyHit.x, menu.bpUI.keyHit.y, menu.bpUI.keyHit.w, menu.bpUI.keyHit.h) then
                 startCapture(pop.key, true)
+                return
+            end
+            if menu.bpUI.showHit and inside(mx, my, menu.bpUI.showHit.x, menu.bpUI.showHit.y, menu.bpUI.showHit.w, menu.bpUI.showHit.h) then
+                fb.show = not (fb.show ~= false)
+                menu.saveBinds()
+                saveSettings()
+                refreshWidgets()
                 return
             end
             local hit = false
@@ -6228,10 +6251,8 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         lastInputAt = now
         local focused = isrbxactive() and true or false
         local menuDown = false
-        local scoreDown = false
         if focused then
             menuDown = iskeypressed(settings.menuKey) and true or false
-            scoreDown = iskeypressed(settings.scoreboardKey) and true or false
         end
 
         -- Function keybinds: Toggle/Hold work only while the function itself is enabled.
@@ -6300,7 +6321,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         elseif menu.justBound then
             menu.justBound = false
             menu.keyDown = menuDown
-            sbd.keyDown = scoreDown
         else
             if focused and menuDown and not menu.keyDown then
                 if menu.visible then
@@ -6309,20 +6329,7 @@ STATE.conn = RunService.RenderStepped:Connect(function()
                     openMenu()
                 end
             end
-            if settings.scoreboard ~= true then
-                sbd.open = false
-            elseif settings.scoreboardKeyMode == "hold" then
-                local holdOpen = focused and scoreDown
-                if sbd.open ~= holdOpen then
-                    sbd.open = holdOpen
-                    sbd.lastUpdate = 0
-                end
-            elseif focused and scoreDown and not sbd.keyDown then
-                sbd.open = not sbd.open
-                sbd.lastUpdate = 0
-            end
             menu.keyDown = menuDown
-            sbd.keyDown = scoreDown
         end
     end
 
