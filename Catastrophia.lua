@@ -56,6 +56,9 @@ local settings = {
     scoreboardKey = 0x09,
     scoreboardKeyMode = "toggle",
     scoreboardLocal = true,
+    funcBinds = "",
+    bindListX = 24,
+    bindListY = 140,
     colorScoreboardLocal = "ff8c42",
     lootColors = {},
     lootHidden = {},
@@ -619,7 +622,7 @@ local function saveNameCache()
 end
 
 local function requestName(id)
-    if settings.resolveNames ~= true then
+    if STATE.bindActive("resolveNames") ~= true then
         return
     end
     if NS.cache[id] or NS.queued[id] or NS.dead[id] or NS.retry[id] then
@@ -663,7 +666,7 @@ loadNameCache()
 -- and sleeping bags never trigger another HTTP request.
 task.spawn(function()
     while STATE.alive do
-        if settings.resolveNames ~= true then
+        if STATE.bindActive("resolveNames") ~= true then
             if NS.writes > 0 then
                 saveNameCache()
             end
@@ -965,7 +968,7 @@ local function rebuildTargets()
     buildTargets = {}
     scanPlayerPos = cachedPlayerPos
 
-    if settings.showMilitaryCrate then
+    if STATE.bindActive("showMilitaryCrate") then
         local folder = findFirst(WORKSPACE, "Soldiers")
         if folder then
             local kids = childrenOf(folder)
@@ -979,7 +982,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showLoot then
+    if STATE.bindActive("showLoot") then
         local folder = findFirst(WORKSPACE, "Loot")
         if folder then
             local kids = childrenOf(folder)
@@ -999,7 +1002,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showResources then
+    if STATE.bindActive("showResources") then
         local folder = findFirst(WORKSPACE, "Suroviny")
         if folder then
             local kids = childrenOf(folder)
@@ -1021,7 +1024,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showSleepers then
+    if STATE.bindActive("showSleepers") then
         local folder = findFirst(WORKSPACE, "Sleepers")
         if folder then
             local kids = childrenOf(folder)
@@ -1035,7 +1038,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showSleepingBags then
+    if STATE.bindActive("showSleepingBags") then
         local folder = findFirst(WORKSPACE, "SleepingBags")
         if folder then
             local kids = childrenOf(folder)
@@ -1049,7 +1052,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showAnimals then
+    if STATE.bindActive("showAnimals") then
         local folder = findFirst(WORKSPACE, "Animals")
         if folder then
             local kids = childrenOf(folder)
@@ -1076,7 +1079,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showSoldiers then
+    if STATE.bindActive("showSoldiers") then
         local root = findFirst(WORKSPACE, "Soldiers")
         local folder = root and findFirst(root, "Soldiers")
         if not folder then
@@ -1096,7 +1099,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showMonsters then
+    if STATE.bindActive("showMonsters") then
         local folder = findFirst(WORKSPACE, "Monsters")
         if folder then
             local kids = childrenOf(folder)
@@ -1121,7 +1124,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showProtectionSigns then
+    if STATE.bindActive("showProtectionSigns") then
         local folder = findFirst(WORKSPACE, "ProtectingSigns")
         if folder then
             local kids = childrenOf(folder)
@@ -1150,7 +1153,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showRaidLogger or settings.showTripBomb then
+    if STATE.bindActive("showRaidLogger") or STATE.bindActive("showTripBomb") then
         local folder = findFirst(WORKSPACE, "Items")
         if folder then
             local kids = childrenOf(folder)
@@ -1158,13 +1161,13 @@ local function rebuildTargets()
                 scanYield()
                 local child = kids[i]
                 local childName = child.Name
-                if settings.showRaidLogger and childName and string.find(childName, "RaidLogger", 1, true) then
+                if STATE.bindActive("showRaidLogger") and childName and string.find(childName, "RaidLogger", 1, true) then
                     local part = partFrom(child, "Main1")
                     if part then
                         addTarget(part, loot.trEsp("Raid Logger"), Color3.fromRGB(220, 240, 255), false)
                     end
                 end
-                if settings.showTripBomb and childName == "TripBomb" then
+                if STATE.bindActive("showTripBomb") and childName == "TripBomb" then
                     local part = isPart(child) and child or partFrom(child, nil)
                     if part then
                         addTarget(part, loot.trEsp("Trip Bomb"), Color3.fromRGB(200, 0, 0), false)
@@ -1174,7 +1177,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showDoors then
+    if STATE.bindActive("showDoors") then
         local now = tick()
         if lastDoorScan == 0 or now - lastDoorScan > 10 then
             doorCache = {}
@@ -1223,7 +1226,7 @@ local function rebuildTargets()
             scanYield()
             local door = doorCache[i]
             local text = loot.trEsp(door.name)
-            if settings.showDoorHP then
+            if STATE.bindActive("showDoorHP") then
                 local hpValue = findFirst(door.part, "HP")
                 if hpValue and hpValue:IsA("ValueBase") then
                     local value = hpValue.Value
@@ -1236,7 +1239,7 @@ local function rebuildTargets()
         end
     end
 
-    if settings.showChestSmall or settings.showChestLarge or settings.showChestPrivate or settings.showChestStrong then
+    if STATE.bindActive("showChestSmall") or STATE.bindActive("showChestLarge") or STATE.bindActive("showChestPrivate") or STATE.bindActive("showChestStrong") then
         local items = findFirst(WORKSPACE, "Items")
         if items then
             local kids = childrenOf(items)
@@ -1245,10 +1248,10 @@ local function rebuildTargets()
                 local obj = kids[i]
                 local objName = obj.Name
                 if objName and CHEST_COLORS[objName] then
-                    local wanted = (settings.showChestSmall and objName == "ChestSmall")
-                        or (settings.showChestLarge and objName == "ChestLarge")
-                        or (settings.showChestPrivate and objName == "ChestPrivate")
-                        or (settings.showChestStrong and objName == "ChestStrong")
+                    local wanted = (STATE.bindActive("showChestSmall") and objName == "ChestSmall")
+                        or (STATE.bindActive("showChestLarge") and objName == "ChestLarge")
+                        or (STATE.bindActive("showChestPrivate") and objName == "ChestPrivate")
+                        or (STATE.bindActive("showChestStrong") and objName == "ChestStrong")
                     if wanted then
                         local part = partFrom(obj, "ChestBody")
                         if part then
@@ -1769,7 +1772,7 @@ local function renderPlayers(now)
     refreshUserIdNames()
     local pc = refreshPlayerColors()
     local used = 0
-    if settings.showPlayers and charactersFolder and charactersFolder.Parent then
+    if STATE.bindActive("showPlayers") and charactersFolder and charactersFolder.Parent then
         local maxD = tonumber(settings.playerMaxDistance) or 0
         local limitSq = nil
         if maxD > 0 then
@@ -1990,7 +1993,7 @@ local RunService = game:GetService("RunService")
 local MENU_KEY_DEFAULT = 0xA1
 
 local KEY_NAMES = {
-    [0x05] = "Mouse4", [0x06] = "Mouse5",
+    [0x04] = "Mouse3", [0x05] = "Mouse4", [0x06] = "Mouse5",
     [0x08] = "Backspace", [0x09] = "Tab", [0x0D] = "Enter",
     [0x10] = "Shift", [0x11] = "Ctrl", [0x12] = "Alt",
     [0x13] = "Pause", [0x14] = "CapsLock", [0x1B] = "Esc",
@@ -2022,7 +2025,7 @@ local function keyName(vk)
     return KEY_NAMES[vk] or ("VK" .. tostring(vk))
 end
 
-local CAPTURE_KEYS = { 0x05, 0x06 } -- Mouse4 / Mouse5 are allowed for non-menu keybinds
+local CAPTURE_KEYS = { 0x04, 0x05, 0x06 } -- Mouse3 / Mouse4 / Mouse5 are allowed for non-menu keybinds
 for vk = 8, 254 do
     -- Skip generic Shift/Ctrl/Alt so left/right versions bind separately.
     if vk ~= 0x10 and vk ~= 0x11 and vk ~= 0x12 then
@@ -2036,6 +2039,13 @@ local BLOCKED_KEYS = {
     [0x1B] = true, [0x09] = true, -- Esc, Tab
     [0x57] = true, [0x41] = true, [0x53] = true, [0x44] = true, -- W A S D
     [0x20] = true, -- Space
+}
+
+-- Keys that cannot be assigned as a function keybind (gameplay keys + Mouse1/Mouse2).
+STATE.bindBlocked = {
+    [0x01] = true, [0x02] = true, -- Mouse1, Mouse2
+    [0x20] = true, -- Space
+    [0x57] = true, [0x41] = true, [0x53] = true, [0x44] = true, -- W A S D
 }
 
 do
@@ -2110,6 +2120,11 @@ local menu = {
     justBound = false,
     keyDown = false,
     wasPressed = false,
+    wasRightPressed = false,
+    bindPop = nil,
+    captureBind = nil,
+    binds = {},
+    bindItems = {},
 }
 
 -- Localization: English is the source language and the default; menu.tr() maps
@@ -2136,6 +2151,9 @@ menu.ru = {
     ["Accent Color"] = "Акцентный цвет", ["Menu Font"] = "Шрифт меню", ["Remove animations"] = "Убрать анимации", ["Menu Keybind"] = "Клавиша меню",
     ["Language"] = "Язык", ["English"] = "English",
     ["Translation"] = "Перевод", ["Menu"] = "Меню", ["ESP"] = "ESP",
+    ["Always"] = "Всегда", ["Key"] = "Клавиша", ["Type"] = "Тип", ["Unbound"] = "Не назначена",
+    ["Keybinds"] = "Клавиши",
+    ["Forbidden key"] = "Клавиша запрещена", ["Menu key"] = "Клавиша меню",
     ["Door"] = "Дверь", ["Soldier"] = "Солдат", ["Sleeper"] = "Спящий", ["Sleeping bag"] = "Спальник", ["Animal"] = "Животное",
     [" HP"] = " ХП", ["m"] = "м", ["HP: "] = "ХП: ",
     ["All"] = "Все", [" selected"] = " выбр.", ["Press a key..."] = "Нажмите клавишу...", ["PRESS KEY"] = "КЛАВИША...",
@@ -2207,7 +2225,7 @@ menu.hoverTab = nil
 menu.hoverSub = nil
 
 menu.animTo = function(key, target, rate, dt)
-    if settings.animOff then
+    if STATE.bindActive("animOff") then
         menu.anim[key] = target
         return target
     end
@@ -2250,7 +2268,7 @@ COL.mix = menu.mix
 
 -- Animated hover plate: slides/fades toward the hovered rect instead of snapping.
 menu.animRect = function(h, target, rect, baseAlpha, dt)
-    if settings.animOff then
+    if STATE.bindActive("animOff") then
         if target then
             h.x, h.y, h.w, h.h, h.init = target.x, target.y, target.w, target.h, true
             h.a = 1
@@ -2441,6 +2459,81 @@ for i = 1, #uiTabs do
     end
 end
 
+-- ------------------------------------------------------------
+-- Function keybinds (right-click a function row to configure).
+-- settings[key] stays the master on/off switch (menu checkbox).
+-- "always": the function just works while enabled (default).
+-- "toggle"/"hold": the keybind only works while the function is enabled.
+-- ------------------------------------------------------------
+STATE.bindActive = function(key)
+    if settings[key] ~= true then
+        return false
+    end
+    local b = menu.binds[key]
+    if not b or b.type == "always" then
+        return true
+    end
+    if not b.vk or b.vk == 0 then
+        return false
+    end
+    if b.type == "toggle" then
+        return b.on == true
+    elseif b.type == "hold" then
+        return b.down == true
+    end
+    return true
+end
+
+(function()
+    local items = {}
+    for ti = 1, #uiTabs do
+        local tab = uiTabs[ti]
+        local groups = tab.subs
+        if not groups then
+            groups = { tab }
+        end
+        for gi = 1, #groups do
+            local list = groups[gi].items
+            for ii = 1, #list do
+                local item = list[ii]
+                if item.kind == "toggle" and item.key and item.key ~= "scoreboard" then
+                    items[#items + 1] = item
+                end
+            end
+        end
+    end
+    menu.bindItems = items
+    for i = 1, #items do
+        menu.binds[items[i].key] = { vk = 0, type = "always", on = false, down = false, prev = false }
+    end
+    for token in string.gmatch(tostring(settings.funcBinds or ""), "[^,]+") do
+        local k, vk, ty = string.match(token, "^([%w_]+):(%d+):([ath])")
+        if k and menu.binds[k] then
+            local b = menu.binds[k]
+            vk = tonumber(vk) or 0
+            if vk ~= 0 and (STATE.bindBlocked[vk] or vk < 3 or vk == 0x10 or vk == 0x11 or vk == 0x12 or vk > 254 or vk == settings.menuKey) then
+                vk = 0
+            end
+            b.vk = vk
+            b.type = ty == "t" and "toggle" or (ty == "h" and "hold" or "always")
+        end
+    end
+end)()
+
+menu.saveBinds = function()
+    local parts = {}
+    for i = 1, #menu.bindItems do
+        local key = menu.bindItems[i].key
+        local b = menu.binds[key]
+        if b then
+            local tl = b.type == "toggle" and "t" or (b.type == "hold" and "h" or "a")
+            parts[#parts + 1] = key .. ":" .. tostring(b.vk or 0) .. ":" .. tl
+        end
+    end
+    settings.funcBinds = table.concat(parts, ",")
+    settingsDirty = true
+end
+
 local sizedTexts = {}
 
 local function dtext(text, size, color, bold, z)
@@ -2625,6 +2718,7 @@ for ti = 1, #uiTabs do
         elseif item.kind == "toggle" then
             item.box = drect(COL.track, 16)
             item.text = dtext(item.label, 13, COL.text, false, 20)
+            item.bindText = dtext("", 11, COL.muted, false, 20)
             if item.colorKey then
                 item.colorBtn = drect(COL.muted, 16)
             end
@@ -2734,6 +2828,224 @@ for _, ch in ipairs({ "r", "g", "b" }) do
     picker.fills[ch] = drect(COL.accent, 36)
     picker.values[ch] = dtext("0", 11, COL.text, false, 36)
 end
+
+-- Keybind settings popup (opened by right-clicking a function row).
+(function()
+menu.bpUI = {}
+menu.bpUI.bg = drect(COL.panel, 40)
+menu.bpUI.title = dtext("", 12, COL.text, true, 42)
+menu.bpUI.lblKey = dtext("Key", 12, COL.muted, false, 42)
+menu.bpUI.keyBg = drect(COL.track, 42)
+menu.bpUI.keyVal = dtext("Unbound", 12, COL.text, false, 43)
+menu.bpUI.lblType = dtext("Type", 12, COL.muted, false, 42)
+menu.bpUI.hint = dtext("Click outside to close", 10, COL.muted, false, 42)
+menu.bpUI.typeBtns = {}
+for i = 1, 3 do
+    menu.bpUI.typeBtns[i] = { bg = drect(COL.track, 42), text = dtext("", 11, COL.text, false, 43) }
+end
+menu.bpUI.typeValues = { "always", "toggle", "hold" }
+menu.bpUI.typeLabels = { "Always", "Toggle", "Hold" }
+
+menu.setBindPopVisible = function(v)
+    menu.bpUI.bg.Visible = v
+    menu.bpUI.title.Visible = v
+    menu.bpUI.lblKey.Visible = v
+    menu.bpUI.keyBg.Visible = v
+    menu.bpUI.keyVal.Visible = v
+    menu.bpUI.lblType.Visible = v
+    menu.bpUI.hint.Visible = v
+    for i = 1, #menu.bpUI.typeBtns do
+        menu.bpUI.typeBtns[i].bg.Visible = v
+        menu.bpUI.typeBtns[i].text.Visible = v
+    end
+end
+menu.setBindPopVisible(false)
+
+menu.layoutBindPop = function()
+    local pop = menu.bindPop
+    if not pop then
+        return
+    end
+    local item = pop.item
+    local S = menu.S or 1
+    local rowH = math.max(22, math.floor(26 * S + 0.5))
+    local headerH = math.max(20, math.floor(26 * S + 0.5))
+    local hintH = math.max(16, math.floor(20 * S + 0.5))
+    local pad = math.floor(10 * S + 0.5)
+    local px = item.x
+    local pw = item.w
+    local ph = headerH + rowH * 2 + hintH
+    local py = item.y + item.h + math.floor(2 * S + 0.5)
+    if py + ph > viewY - 2 then
+        py = item.y - ph - math.floor(2 * S + 0.5)
+    end
+    if py < 2 then
+        py = 2
+    end
+    if py + ph > viewY - 2 then
+        py = math.max(2, viewY - 2 - ph)
+    end
+    menu.bpUI.x, menu.bpUI.y, menu.bpUI.w, menu.bpUI.h = px, py, pw, ph
+    menu.bpUI.bg.Position = Vector2.new(px, py)
+    menu.bpUI.bg.Size = Vector2.new(pw, ph)
+    menu.bpUI.title.Text = menu.tr(item.label) .. " - " .. menu.tr("Keybind")
+    menu.bpUI.lblKey.Text = menu.tr("Key")
+    menu.bpUI.lblType.Text = menu.tr("Type")
+    menu.bpUI.hint.Text = menu.tr("Click outside to close")
+    menu.bpUI.title.Position = Vector2.new(px + pad, py + math.floor(6 * S + 0.5))
+
+    local rightW = math.floor(pw * 0.5)
+    local valX = px + pw - pad - rightW
+    local textOff = math.floor((rowH - 11 * S) / 2 + 1 * S + 0.5)
+    local function rowY(r)
+        return py + headerH + (r - 1) * rowH
+    end
+
+    local y1 = rowY(1)
+    menu.bpUI.lblKey.Position = Vector2.new(px + pad, y1 + textOff)
+    menu.bpUI.keyBg.Position = Vector2.new(valX, y1 + math.floor(2 * S + 0.5))
+    menu.bpUI.keyBg.Size = Vector2.new(rightW, rowH - math.floor(4 * S + 0.5))
+    menu.bpUI.keyVal.Position = Vector2.new(valX + math.floor(8 * S + 0.5), y1 + textOff)
+    menu.bpUI.keyHit = { x = valX - 2, y = y1, w = rightW + 4, h = rowH }
+
+    local gap = math.floor(4 * S + 0.5)
+    local y2 = rowY(2)
+    menu.bpUI.lblType.Position = Vector2.new(px + pad, y2 + textOff)
+    local bw = math.floor((rightW - gap * 2) / 3)
+    for i = 1, 3 do
+        local btn = menu.bpUI.typeBtns[i]
+        local bx = valX + (i - 1) * (bw + gap)
+        btn.bg.Position = Vector2.new(bx, y2 + math.floor(2 * S + 0.5))
+        btn.bg.Size = Vector2.new(bw, rowH - math.floor(4 * S + 0.5))
+        btn.tx, btn.ty, btn.tw, btn.th = bx, y2 + math.floor(2 * S + 0.5), bw, rowH - math.floor(4 * S + 0.5)
+        btn.text.Text = menu.tr(menu.bpUI.typeLabels[i])
+        local tw = menu.textW(btn.text.Text, 11, false, S)
+        btn.text.Position = Vector2.new(bx + math.floor((bw - tw) / 2 + 0.5), y2 + textOff)
+    end
+
+    menu.bpUI.hint.Position = Vector2.new(px + pad, py + ph - hintH + math.floor(4 * S + 0.5))
+end
+
+-- Custom on-screen keybind list (Drawing), draggable by its title bar.
+menu.blUI = { rows = {} }
+menu.blUI.bg = drect(COL.panel, 58)
+menu.blUI.titleBar = drect(COL.title, 59)
+menu.blUI.title = dtext("Keybinds", 13, COL.text, true, 62)
+for i = 1, math.max(1, #menu.bindItems) do
+    menu.blUI.rows[i] = {
+        bar = drect(COL.accent, 61),
+        text = dtext("", 12, COL.text, false, 62),
+    }
+end
+menu.bindList = {
+    x = tonumber(settings.bindListX) or 24,
+    y = tonumber(settings.bindListY) or 140,
+    w = 0,
+    h = 0,
+    titleH = 0,
+    entries = {},
+    visible = false,
+    dragging = false,
+    dragDX = 0,
+    dragDY = 0,
+    wasPressed = false,
+}
+
+menu.updateBindList = function()
+    local list = menu.bindList
+    local entries = {}
+    for i = 1, #menu.bindItems do
+        local item = menu.bindItems[i]
+        local b = menu.binds[item.key]
+        if b and b.vk and b.vk ~= 0 and STATE.bindActive(item.key) then
+            entries[#entries + 1] = { item = item, b = b }
+        end
+    end
+    list.entries = entries
+    local n = #entries
+    local show = n > 0
+    list.visible = show
+    menu.blUI.bg.Visible = show
+    menu.blUI.titleBar.Visible = show
+    menu.blUI.title.Visible = show
+    for i = 1, #menu.blUI.rows do
+        local row = menu.blUI.rows[i]
+        row.bar.Visible = show and i <= n
+        row.text.Visible = show and i <= n
+    end
+    if not show then
+        list.dragging = false
+        list.w, list.h = 0, 0
+        return
+    end
+    local pad = 10
+    local rowH = 24
+    local titleH = 26
+    local titleText = menu.tr("Keybinds")
+    if menu.blUI.title.Text ~= titleText then
+        menu.blUI.title.Text = titleText
+    end
+    if menu.blUI.fontKey ~= menu.fontActive then
+        menu.blUI.fontKey = menu.fontActive
+        menu.blUI.title.Font = menu.fontBold
+    end
+    local maxW = menu.textW(titleText, 13, true, 1)
+    for i = 1, n do
+        local e = entries[i]
+        local txt = menu.tr(e.item.label) .. "  [" .. keyName(e.b.vk) .. "]"
+        local tw = menu.textW(txt, 12, false, 1)
+        if tw > maxW then
+            maxW = tw
+        end
+    end
+    local w = math.ceil(maxW) + pad * 2 + 8
+    local h = titleH + n * rowH + 4
+    local vw, vh = viewX, viewY
+    if list.x > vw - 4 - w then
+        list.x = vw - 4 - w
+    end
+    if list.x < 4 then
+        list.x = 4
+    end
+    if list.y > vh - 4 - h then
+        list.y = vh - 4 - h
+    end
+    if list.y < 4 then
+        list.y = 4
+    end
+    list.w, list.h, list.titleH = w, h, titleH
+    local x, y = list.x, list.y
+    menu.blUI.bg.Position = Vector2.new(x, y)
+    menu.blUI.bg.Size = Vector2.new(w, h)
+    menu.blUI.titleBar.Position = Vector2.new(x, y)
+    menu.blUI.titleBar.Size = Vector2.new(w, titleH)
+    menu.blUI.title.Position = Vector2.new(x + pad, y + 5)
+    local key = tostring(menu.langActive) .. "|" .. tostring(COL.accentKey) .. "|" .. tostring(menu.fontActive)
+    for i = 1, n do
+        local e = entries[i]
+        local row = menu.blUI.rows[i]
+        local ry = y + titleH + (i - 1) * rowH
+        local txt = menu.tr(e.item.label) .. "  [" .. keyName(e.b.vk) .. "]"
+        local active = STATE.bindActive(e.item.key)
+        local ck = key .. "|" .. tostring(x) .. "," .. tostring(y) .. "|" .. tostring(active) .. "|" .. tostring(e.b.type) .. "|" .. tostring(e.b.vk) .. "|" .. tostring(e.item.key)
+        if row.shown ~= ck then
+            row.shown = ck
+            row.text.Text = txt
+            row.text.Font = menu.fontRegular
+            row.text.Position = Vector2.new(x + pad + 7, ry + 6)
+            row.text.Color = active and COL.accent or COL.text
+            row.bar.Position = Vector2.new(x + pad, ry + 5)
+            row.bar.Size = Vector2.new(3, rowH - 10)
+            row.bar.Color = active and COL.accent or COL.track
+        end
+    end
+    for i = n + 1, #menu.blUI.rows do
+        local row = menu.blUI.rows[i]
+        row.shown = nil
+    end
+end
+
+end)()
 
 -- Separate large "Loot types" window (opened from Visuals -> ESP).
 local lootWin = { rows = {} }
@@ -3192,6 +3504,9 @@ local function applyVisibility()
                 elseif item.kind == "toggle" then
                     item.box.Visible = show
                     item.text.Visible = show
+                    if item.bindText then
+                        item.bindText.Visible = show and (item.bindLabel or "") ~= ""
+                    end
                     if item.colorBtn then
                         item.colorBtn.Visible = show
                     end
@@ -3328,6 +3643,8 @@ local function applyVisibility()
         r.label.Visible = false
         r.value.Visible = false
     end
+
+    menu.setBindPopVisible(v and menu.bindPop ~= nil)
 end
 
 local function layoutPopup()
@@ -3846,6 +4163,14 @@ local function layoutMenu()
                     item.h = rowH + rowGap
                 end
             end
+            if item.bindText then
+                local bw = menu.textW(item.bindText.Text or "", 11, false, S)
+                local right = cx + cw - check - math.floor(8 * S + 0.5)
+                if item.options then
+                    right = right - math.max(12, math.floor(18 * S + 0.5)) - math.floor(8 * S + 0.5)
+                end
+                item.bindText.Position = Vector2.new(right - bw, cy + math.floor(3 * S + 0.5))
+            end
         elseif item.kind == "slider" then
             item.text.Position = Vector2.new(cx, cy + math.floor(3 * S + 0.5))
             local valW = menu.textW("0000", 12, false, S)
@@ -3906,6 +4231,7 @@ local function layoutMenu()
     layoutPicker()
     layoutLootWin()
     menu.raidCalc.layout()
+    menu.layoutBindPop()
 end
 
 local function refreshWidgets()
@@ -4055,6 +4381,29 @@ local function refreshWidgets()
                 item.on = on
                 item.accKey = accKey
                 item.box.Color = on and COL.accent or COL.track
+            end
+            local fb = menu.binds[item.key]
+            local badge = ""
+            if fb and fb.vk and fb.vk ~= 0 then
+                badge = "[" .. keyName(fb.vk) .. "]"
+            end
+            if item.bindLabel ~= badge then
+                item.bindLabel = badge
+                item.bindText.Text = badge
+                item.bindText.Visible = menu.visible and badge ~= ""
+                layoutMenu()
+            end
+            local fActive = on and STATE.bindActive(item.key)
+            local fColKey = tostring(fActive) .. "|" .. accKey .. "|" .. menu.fontActive
+            if item.bindColKey ~= fColKey then
+                item.bindColKey = fColKey
+                item.bindText.Color = fActive and COL.accent or COL.muted
+            end
+            if item.bindFontKey ~= menu.fontActive then
+                item.bindFontKey = menu.fontActive
+                if item.bindText then
+                    item.bindText.Font = menu.fontRegular
+                end
             end
             if item.colorBtn then
                 local ck = tostring(settings[item.colorKey])
@@ -4352,6 +4701,43 @@ local function refreshWidgets()
                 if row.swatchKey ~= ck then
                     row.swatchKey = ck
                     row.swatch.Color = Color3.fromRGB(rr, gg, bb)
+                end
+            end
+        end
+    end
+
+    local bpOpen = menu.bindPop
+    menu.setBindPopVisible(menu.visible and bpOpen ~= nil)
+    if menu.visible and bpOpen then
+        local fb = menu.binds[bpOpen.key]
+        if fb then
+            local ktext
+            local isCap = menu.capturing and menu.captureBind == bpOpen.key
+            if isCap then
+                ktext = menu.tr(menu.captureMsg or "Press a key...")
+            elseif not fb.vk or fb.vk == 0 then
+                ktext = menu.tr("Unbound")
+            else
+                ktext = keyName(fb.vk)
+            end
+            if menu.bpUI.keyLabel ~= ktext then
+                menu.bpUI.keyLabel = ktext
+                menu.bpUI.keyVal.Text = ktext
+            end
+            local keyColKey = tostring(isCap) .. "|" .. accKey
+            if menu.bpUI.keyColKey ~= keyColKey then
+                menu.bpUI.keyColKey = keyColKey
+                menu.bpUI.keyBg.Color = isCap and COL.accent or COL.track
+                menu.bpUI.keyVal.Color = isCap and COL.white or COL.text
+            end
+            for i = 1, 3 do
+                local btn = menu.bpUI.typeBtns[i]
+                local sel = fb.type == menu.bpUI.typeValues[i]
+                local ck = tostring(sel) .. "|" .. accKey
+                if btn.ck ~= ck then
+                    btn.ck = ck
+                    btn.bg.Color = sel and COL.accent or COL.track
+                    btn.text.Color = sel and COL.white or COL.text
                 end
             end
         end
@@ -4820,6 +5206,27 @@ local function setSliderFromMouse(item, mx)
     end
 end
 
+menu.openBindPop = function(item)
+    menu.openPopup = nil
+    popup.resetHover()
+    menu.picker = nil
+    menu.bindPop = { item = item, key = item.key }
+    applyVisibility()
+    layoutMenu()
+    refreshWidgets()
+end
+
+menu.closeBindPop = function()
+    menu.bindPop = nil
+    if menu.capturing and menu.captureBind then
+        menu.capturing = false
+        menu.captureMsg = nil
+        menu.captureKey = nil
+    end
+    menu.captureBind = nil
+    menu.setBindPopVisible(false)
+end
+
 local function openPopup(item)
     popup.resetHover()
     menu.openPopup = {
@@ -4976,9 +5383,10 @@ local function updatePickerFromMouse(mx)
     end
 end
 
-local function startCapture(key)
+local function startCapture(key, asBind)
     menu.capturing = true
     menu.captureKey = key or "menuKey"
+    menu.captureBind = asBind and key or nil
     menu.captureIgnore = {}
     menu.captureMsg = "Press a key..."
     for i = 1, #CAPTURE_KEYS do
@@ -5007,11 +5415,60 @@ local function pollCapture(focused)
         if down then
             if not ignore[vk] then
                 if vk == 0x1B then
+                    -- Esc while capturing a function bind resets only the key (keeps the type).
+                    if menu.captureBind then
+                        local fb = menu.binds[menu.captureBind]
+                        if fb then
+                            fb.vk = 0
+                            fb.on = false
+                            fb.down = false
+                            fb.prev = true
+                            menu.saveBinds()
+                            saveSettings()
+                            dirty = true
+                        end
+                    end
                     menu.capturing = false
                     menu.captureMsg = nil
                     menu.captureKey = nil
+                    menu.captureBind = nil
                     layoutMenu()
                     refreshWidgets()
+                    return
+                elseif menu.captureBind then
+                    local fb = menu.binds[menu.captureBind]
+                    if not fb then
+                        menu.capturing = false
+                        menu.captureMsg = nil
+                        menu.captureKey = nil
+                        menu.captureBind = nil
+                        layoutMenu()
+                        refreshWidgets()
+                        return
+                    end
+                    if STATE.bindBlocked[vk] or vk == 0x01 or vk == 0x02 then
+                        menu.captureMsg = "Forbidden key"
+                        refreshWidgets()
+                    elseif vk == settings.menuKey then
+                        menu.captureMsg = "Menu key"
+                        refreshWidgets()
+                    else
+                        fb.vk = vk
+                        fb.on = false
+                        fb.down = false
+                        fb.prev = true
+                        menu.saveBinds()
+                        saveSettings()
+                        menu.capturing = false
+                        menu.captureMsg = nil
+                        menu.captureKey = nil
+                        menu.captureBind = nil
+                        menu.justBound = true
+                        menu.keyDown = true
+                        sbd.keyDown = true
+                        layoutMenu()
+                        refreshWidgets()
+                    end
                     return
                 elseif targetKey ~= "menuKey" or not BLOCKED_KEYS[vk] then
                     settings[targetKey] = vk
@@ -5039,9 +5496,12 @@ local function inside(mx, my, rx, ry, rw, rh)
     return mx >= rx and mx <= rx + rw and my >= ry and my <= ry + rh
 end
 
-local function menuFrame(mx, my, pressed)
+local function menuFrame(mx, my, pressed, rightPressed)
     local clicked = pressed and not menu.wasPressed
     menu.wasPressed = pressed
+    rightPressed = rightPressed and true or false
+    local rightClicked = rightPressed and not menu.wasRightPressed
+    menu.wasRightPressed = rightPressed
 
     if not menu.visible then
         return
@@ -5052,6 +5512,61 @@ local function menuFrame(mx, my, pressed)
     menu.hoverSub = nil
     menu.hoverRect = nil
     menu.hoverOwner = nil
+
+    -- Custom keybind list is drawn above the menu and consumes clicks on itself.
+    local bl = menu.bindList
+    if bl.dragging then
+        return
+    end
+    if bl.visible and clicked and inside(mx, my, bl.x, bl.y, bl.w, bl.h) then
+        return
+    end
+
+    if menu.bindPop then
+        if clicked then
+            local pop = menu.bindPop
+            local fb = menu.binds[pop.key]
+            if not fb then
+                menu.closeBindPop()
+                applyVisibility()
+                return
+            end
+            if menu.bpUI.keyHit and inside(mx, my, menu.bpUI.keyHit.x, menu.bpUI.keyHit.y, menu.bpUI.keyHit.w, menu.bpUI.keyHit.h) then
+                startCapture(pop.key, true)
+                return
+            end
+            local hit = false
+            for i = 1, 3 do
+                local btn = menu.bpUI.typeBtns[i]
+                if btn.tx and inside(mx, my, btn.tx, btn.ty, btn.tw, btn.th) then
+                    if fb.type ~= menu.bpUI.typeValues[i] then
+                        fb.type = menu.bpUI.typeValues[i]
+                        fb.on = false
+                        fb.down = false
+                        fb.prev = true
+                        menu.saveBinds()
+                        saveSettings()
+                        dirty = true
+                    end
+                    refreshWidgets()
+                    hit = true
+                    break
+                end
+            end
+            if not hit and not inside(mx, my, menu.bpUI.x, menu.bpUI.y, menu.bpUI.w, menu.bpUI.h) then
+                menu.closeBindPop()
+                applyVisibility()
+                return
+            end
+            return
+        end
+        if rightClicked then
+            menu.closeBindPop()
+            applyVisibility()
+            refreshWidgets()
+        end
+        return
+    end
 
     if menu.picker then
         local pk = menu.picker
@@ -5401,6 +5916,17 @@ local function menuFrame(mx, my, pressed)
         return
     end
 
+    if rightClicked then
+        local rtab = uiTabs[menu.tab]
+        for i = 1, #rtab.items do
+            local item = rtab.items[i]
+            if item.kind == "toggle" and item.h ~= 0 and not item.hidden and menu.binds[item.key] and inside(mx, my, item.x, item.y, item.w, item.rowH or item.h) then
+                menu.openBindPop(item)
+                return
+            end
+        end
+    end
+
     if menu.dragging then
         if pressed then
             local nx = mx - menu.dragDX
@@ -5427,6 +5953,7 @@ local function menuFrame(mx, my, pressed)
                 if menu.tab ~= i then
                     menu.tab = i
                     menu.openPopup = nil
+                    menu.bindPop = nil
                     menu.picker = nil
                     menu.expanded = nil
                     applyVisibility()
@@ -5446,6 +5973,7 @@ local function menuFrame(mx, my, pressed)
                         tab.subIdx = si
                         tab.items = tab.subs[si].items
                         menu.openPopup = nil
+                        menu.bindPop = nil
                         menu.picker = nil
                         menu.expanded = nil
                         applyVisibility()
@@ -5664,6 +6192,7 @@ local function closeMenu()
     menu.dragging = false
     menu.activeSlider = nil
     menu.openPopup = nil
+    menu.bindPop = nil
     menu.picker = nil
     menu.resetHover()
     popup.resetHover()
@@ -5704,6 +6233,61 @@ STATE.conn = RunService.RenderStepped:Connect(function()
             menuDown = iskeypressed(settings.menuKey) and true or false
             scoreDown = iskeypressed(settings.scoreboardKey) and true or false
         end
+
+        -- Function keybinds: Toggle/Hold work only while the function itself is enabled.
+        do
+            local changed = false
+            local capturing = menu.capturing
+            for i = 1, #menu.bindItems do
+                local key = menu.bindItems[i].key
+                local b = menu.binds[key]
+                if b then
+                    local master = settings[key] == true
+                    if b.type == "always" or not b.vk or b.vk == 0 then
+                        if b.on then
+                            b.on = false
+                            changed = true
+                        end
+                        if b.down then
+                            b.down = false
+                            changed = true
+                        end
+                        b.prev = false
+                    else
+                        local down = focused and iskeypressed(b.vk) and true or false
+                        if b.type == "hold" then
+                            local nd = (focused and not capturing and master and down) and true or false
+                            if b.down ~= nd then
+                                b.down = nd
+                                changed = true
+                            end
+                        elseif capturing then
+                            if b.on and not master then
+                                b.on = false
+                                changed = true
+                            end
+                        elseif not master then
+                            if b.on then
+                                b.on = false
+                                changed = true
+                            end
+                        elseif down and not b.prev then
+                            b.on = not b.on
+                            changed = true
+                        end
+                        b.prev = down
+                    end
+                end
+            end
+            if changed then
+                dirty = true
+            end
+        end
+
+        if not menu.visible and not menu.capturing then
+            menu.wasRightPressed = focused and ismouse2pressed() and true or false
+        end
+
         if menu.capturing then
             if focused and now - lastCaptureAt >= 0.03 then
                 lastCaptureAt = now
@@ -5754,14 +6338,17 @@ STATE.conn = RunService.RenderStepped:Connect(function()
                 my = mouse.Y
             end
             local pressed = ismouse1pressed() and true or false
+            local rightPressed = ismouse2pressed() and true or false
             if menu.capturing then
                 menu.wasPressed = pressed
+                menu.wasRightPressed = rightPressed
                 menu.resetHover()
             else
                 if menu.visible and focused then
-                    menuFrame(mx, my, pressed)
+                    menuFrame(mx, my, pressed, rightPressed)
                 else
                     menu.wasPressed = pressed
+                    menu.wasRightPressed = rightPressed
                     menu.resetHover()
                     popup.resetHover()
                     lootWin.resetHover()
@@ -5782,6 +6369,53 @@ STATE.conn = RunService.RenderStepped:Connect(function()
             end
         end
     end
+
+    -- On-screen keybind list: drag by its title bar every frame (menu may be closed).
+    do
+        local bl = menu.bindList
+        if mouse then
+            local focusedNow = isrbxactive() and true or false
+            local bmx, bmy = mouse.X, mouse.Y
+            local bpress = focusedNow and ismouse1pressed() and true or false
+            if menu.capturing then
+                bl.dragging = false
+            elseif bl.dragging then
+                if bpress then
+                    local nx = bmx - bl.dragDX
+                    local ny = bmy - bl.dragDY
+                    if nx > viewX - 4 - bl.w then
+                        nx = viewX - 4 - bl.w
+                    end
+                    if nx < 4 then
+                        nx = 4
+                    end
+                    if ny > viewY - 4 - bl.h then
+                        ny = viewY - 4 - bl.h
+                    end
+                    if ny < 4 then
+                        ny = 4
+                    end
+                    if nx ~= bl.x or ny ~= bl.y then
+                        bl.x, bl.y = nx, ny
+                        settings.bindListX = nx
+                        settings.bindListY = ny
+                        settingsDirty = true
+                    end
+                else
+                    bl.dragging = false
+                    if settingsDirty then
+                        saveSettings()
+                    end
+                end
+            elseif bl.visible and focusedNow and bpress and not bl.wasPressed and bl.titleH and inside(bmx, bmy, bl.x, bl.y, bl.w, bl.titleH) then
+                bl.dragging = true
+                bl.dragDX = bmx - bl.x
+                bl.dragDY = bmy - bl.y
+            end
+            bl.wasPressed = bpress
+        end
+    end
+    menu.updateBindList()
 
     renderScoreboard(now)
 
