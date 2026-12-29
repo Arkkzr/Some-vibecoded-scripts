@@ -31,10 +31,16 @@ local settings = {
     showDoors = false,
     showDoorHP = true,
     doorMaxDistance = 500,
-    resourceFilter = {},
-    animalFilter = {},
-    monsterFilter = {},
+    resourceFilter = { "StoneOre", "IronOre", "SulfurOre", "Barrel", "Golden berry", "Grass" },
+    animalFilter = { "Pig", "Wolf", "Bear", "Alligator", "Chicken" },
+    monsterFilter = { "Zombie", "Ghost" },
     showPlayers = false,
+    aimEnabled = false,
+    aimDistance = 600,
+    aimFovShow = true,
+    aimFov = 120,
+    aimSmooth = 15,
+    aimPredict = 55,
     playerName = true,
     playerBox = true,
     playerHealth = true,
@@ -118,7 +124,6 @@ local function loadSettings()
             end
         end
     end
-    -- "ui" was removed from the menu fonts (it rendered badly in Matcha).
     if settings.menuFont ~= "system" and settings.menuFont ~= "mono" then
         settings.menuFont = "system"
     end
@@ -293,8 +298,6 @@ local USEFUL_ITEMS = {
     ["Hide"] = Color3.fromRGB(150, 100, 60),
 }
 
--- Display names for the Loot folder: event gifts + wooden building pieces
--- (items named without a material prefix are the wooden variants).
 local LOOT_DISPLAY = {
     ["DarekMaly"] = "Small Gift",
     ["DarekStredni"] = "Medium Gift",
@@ -318,8 +321,6 @@ local DOOR_COLORS = {
     ["MetalDoor"] = Color3.fromRGB(200, 200, 255),
 }
 
--- Category list for the Loot types window. Order here = order in the window.
--- Add new loot item names to the matching category below.
 local LOOT_CATEGORIES = {
     {
         name = "Tools",
@@ -405,9 +406,6 @@ local scanCo = nil
 local scanBudget = 0
 local SCAN_CHUNK = 24
 
--- rebuildTargets is a coroutine: it yields every SCAN_CHUNK loop steps so the
--- world scan can never block a frame (Protection Signs / Raid Logger / Doors
--- used to freeze the ESP for about a second every scan).
 local function scanYield()
     scanBudget = scanBudget + 1
     if scanBudget >= SCAN_CHUNK then
@@ -416,11 +414,6 @@ local function scanYield()
     end
 end
 
--- ------------------------------------------------------------
--- Projection is pure Lua: the bridge WorldToScreen froze the
--- overlay after a few minutes of steady use (proved by tests).
--- The camera is read once per ESP update.
--- ------------------------------------------------------------
 local camX, camY, camZ = 0, 0, 0
 local lookX, lookY, lookZ = 0, 0, -1
 local rightX, rightY, rightZ = 1, 0, 0
@@ -639,9 +632,6 @@ local function modelUserId(model)
     if type(raw) ~= "string" then
         return nil
     end
-    -- Only a model named ENTIRELY by digits is a UserId. Never pull a digit
-    -- run out of a username: names like "alexei90981" would otherwise be
-    -- resolved as some unrelated (possibly online) account.
     return string.match(raw, "^%s*(%d+)%s*$")
 end
 
@@ -660,12 +650,10 @@ end
 
 loadNameCache()
 
--- Background nickname resolver: only runs while "Resolve nicknames" is enabled.
--- Every successfully resolved id is cached on disk, so already-known sleepers
--- and sleeping bags never trigger another HTTP request.
 task.spawn(function()
     while STATE.alive do
-        if STATE.bindActive("resolveNames") ~= true then
+        local bindActive = STATE.bindActive
+        if not bindActive or bindActive("resolveNames") ~= true then
             if NS.writes > 0 then
                 saveNameCache()
             end
@@ -776,11 +764,6 @@ local function getItemColor(itemName)
     return color
 end
 
--- ------------------------------------------------------------
--- Loot types: per-item Show/Hide and custom color.
--- Runtime maps live in `loot`; persisted as settings.lootHidden (names)
--- and settings.lootColors ("name=hex").
--- ------------------------------------------------------------
 local loot = {
     groups = {},
     roster = {},
@@ -865,8 +848,6 @@ function loot.buildRoster()
         group.items[#group.items + 1] = nm
         flat[#flat + 1] = nm
     end
-    -- Static, category-sorted list. The window never rebuilds while playing;
-    -- add new names to LOOT_CATEGORIES above.
     for ci = 1, #LOOT_CATEGORIES do
         local cat = LOOT_CATEGORIES[ci]
         local g = { name = cat.name, items = {} }
@@ -880,7 +861,6 @@ function loot.buildRoster()
             end
         end
     end
-    -- Keep saved custom colors / hidden names even if they are not in a category.
     local extras = {}
     for nm in pairs(loot.colors) do
         if not seen[nm] then
@@ -952,7 +932,7 @@ end
 
 local function matchesFilter(name, filters)
     if #filters == 0 then
-        return true
+        return false
     end
     for i = 1, #filters do
         if string.find(name, filters[i], 1, true) then
@@ -1399,10 +1379,6 @@ local function renderESP()
     end
 end
 
--- ------------------------------------------------------------
--- Player ESP: game.Workspace.Characters (Model with HumanoidRootPart)
--- Name on top, HP bar/text left of the box, distance below the box.
--- ------------------------------------------------------------
 local PLAYER_MAX = 40
 local playerUI = {}
 local PLAYER_COL_NAME = Color3.fromRGB(235, 235, 240)
@@ -1410,10 +1386,6 @@ local PLAYER_COL_BOX = Color3.fromRGB(0, 229, 255)
 local PLAYER_COL_HP = Color3.fromRGB(124, 255, 77)
 local PLAYER_COL_DIST = Color3.fromRGB(255, 210, 77)
 
--- ------------------------------------------------------------
--- Player list tags: None / Whitelist / High priority
--- Stored in settings.playerList as "name=status" tokens.
--- ------------------------------------------------------------
 local playerStatus = {}
 local plist = { roster = {}, pages = 1, page = 1, lastAt = 0, slots = 10 }
 local TAG = {
@@ -1491,9 +1463,6 @@ local function tagStyle(tag)
     return nil, nil
 end
 
--- Maps online players to their Character models and UserId -> name, so a
--- character is labelled from the Player object even if the game renames the
--- model incorrectly. Keeps one consistent name for tags.
 local umap = { names = {}, chars = {}, at = 0 }
 umap.playerOf = setmetatable({}, { __mode = "k" })
 local function refreshUserIdNames(force)
@@ -1534,7 +1503,6 @@ local function refreshUserIdNames(force)
 end
 
 local function characterLabel(model)
-    -- 1) Model is an online player's real character: Player.Name is the truth.
     local nm = umap.chars[model]
     if nm then
         return nm
@@ -1557,7 +1525,6 @@ local function characterLabel(model)
         end
         umap.playerOf[model] = false
     end
-    -- 2) UserId-named model (sleepers / sleeping bags / offline bodies).
     local id = modelUserId(model)
     if id then
         local nm2 = umap.names[id]
@@ -1618,7 +1585,6 @@ end
 
 loadPlayerList()
 
--- Rebuilds the Color3 values only when one of the saved hex colors changes.
 local playerColors = { key = nil }
 local function refreshPlayerColors()
     local cName = tostring(settings.colorPlayerName)
@@ -1825,7 +1791,6 @@ local function renderPlayers(now)
                                             ui.hpBar.Color = pc.hp
                                         end
 
-                                        -- box geometry
                                         local topY = headY
                                         local botY = feetY
                                         if botY < topY then
@@ -1869,7 +1834,6 @@ local function renderPlayers(now)
                                             end
                                         end
 
-                                        -- health: cached per slot, refreshed 4 Hz
                                         if ui.hpModel ~= model or now - ui.hpAt > 0.25 then
                                             ui.hpModel = model
                                             ui.hpAt = now
@@ -1885,7 +1849,6 @@ local function renderPlayers(now)
                                             end
                                         end
 
-                                        -- HP bar left of the box, filled from the bottom
                                         local showBar = false
                                         local barH = 0
                                         if settings.playerHealth and ui.health and onScreen then
@@ -2024,27 +1987,24 @@ local function keyName(vk)
     return KEY_NAMES[vk] or ("VK" .. tostring(vk))
 end
 
-local CAPTURE_KEYS = { 0x04, 0x05, 0x06 } -- Mouse3 / Mouse4 / Mouse5 are allowed for non-menu keybinds
+local CAPTURE_KEYS = { 0x04, 0x05, 0x06 }
 for vk = 8, 254 do
-    -- Skip generic Shift/Ctrl/Alt so left/right versions bind separately.
     if vk ~= 0x10 and vk ~= 0x11 and vk ~= 0x12 then
         CAPTURE_KEYS[#CAPTURE_KEYS + 1] = vk
     end
 end
 
--- Same reserved keys as in The Rake: mouse buttons and main gameplay keys.
 local BLOCKED_KEYS = {
     [0x01] = true, [0x02] = true, [0x04] = true, [0x05] = true, [0x06] = true,
-    [0x1B] = true, [0x09] = true, -- Esc, Tab
-    [0x57] = true, [0x41] = true, [0x53] = true, [0x44] = true, -- W A S D
-    [0x20] = true, -- Space
+    [0x1B] = true, [0x09] = true,
+    [0x57] = true, [0x41] = true, [0x53] = true, [0x44] = true,
+    [0x20] = true,
 }
 
--- Keys that cannot be assigned as a function keybind (gameplay keys + Mouse1/Mouse2).
 STATE.bindBlocked = {
-    [0x01] = true, [0x02] = true, -- Mouse1, Mouse2
-    [0x20] = true, -- Space
-    [0x57] = true, [0x41] = true, [0x53] = true, [0x44] = true, -- W A S D
+    [0x01] = true, [0x02] = true,
+    [0x20] = true,
+    [0x57] = true, [0x41] = true, [0x53] = true, [0x44] = true,
 }
 
 do
@@ -2086,6 +2046,7 @@ local COL = (function()
         accentKey = r .. "," .. g .. "," .. b,
         hover = Color3.fromRGB(48, 48, 54),
         track = Color3.fromRGB(46, 46, 51),
+        field = Color3.fromRGB(33, 33, 38),
         panel = Color3.fromRGB(21, 21, 25),
         white = Color3.fromRGB(255, 255, 255),
     }
@@ -2121,9 +2082,6 @@ local menu = {
     bindItems = {},
 }
 
--- Localization: English is the source language and the default; menu.tr() maps
--- labels to Russian when settings.lang == "ru". Drawing.Text renders Cyrillic,
--- so only visible menu strings go through it (keys and item ids stay as-is).
 menu.ru = {
     ["Player"] = "Игрок", ["Visuals"] = "Визуал", ["Raid"] = "Рейд", ["Settings"] = "Настройки",
     ["Player list"] = "Список игроков", ["Interface"] = "Интерфейс",
@@ -2162,7 +2120,6 @@ menu.ru = {
     ["Tools"] = "Инструменты", ["Building"] = "Постройки", ["Items"] = "Предметы", ["Materials"] = "Материалы", ["Clothing"] = "Одежда", ["Weapons"] = "Оружие", ["Other"] = "Прочее",
     ["Small Gift"] = "Малый подарок", ["Medium Gift"] = "Средний подарок", ["Big Gift"] = "Большой подарок",
     ["WoodenDoor"] = "Деревянная дверь", ["WoodenDoorway"] = "Деревянный проём", ["WoodenWall"] = "Деревянная стена", ["WoodenWindow"] = "Деревянное окно", ["WoodenCeiling"] = "Деревянный потолок",
-    -- Loot item names (shown in the Loot types window)
     ["Rock"] = "Камень", ["Torch"] = "Факел", ["RepairHammer"] = "Молоток", ["BoxLabel"] = "Табличка",
     ["StoneAxe"] = "Каменный топор", ["StonePickAxe"] = "Каменная кирка", ["IronAxe"] = "Железный топор", ["IronPickAxe"] = "Железная кирка",
     ["Binocular"] = "Бинокль", ["Ladder"] = "Лестница", ["Lock"] = "Замок", ["TripBomb"] = "Липкая бомба",
@@ -2186,6 +2143,9 @@ menu.ru = {
     ["CrateKey"] = "Ключ от ящика", ["Snowball"] = "Снежок", ["XmasLights"] = "Гирлянда", ["Seeds"] = "Семена",
     ["Gingerbread"] = "Пряник", ["Berry"] = "Ягода",
     ["Raid calculator"] = "Калькулятор рейда",
+    ["Combat"] = "Комбат", ["Aim assist"] = "Аим ассист", ["Enabled"] = "Включено",
+    ["Show FOV"] = "Показывать FOV", ["Size"] = "Размер", ["Smoothness"] = "Плавность",
+    ["Prediction"] = "Предсказание",
     ["Use - / + to count, Reset to clear"] = "Кнопки - / +: количество, Сброс: очистить",
     ["Buildings"] = "Постройки", ["Reset"] = "Сброс",
     ["Foundation"] = "Фундамент", ["Wooden Wall"] = "Дерев. стена", ["Wooden Doorway"] = "Дерев. проём", ["Wooden Ceiling"] = "Дерев. потолок", ["Wooden Door"] = "Дерев. дверь",
@@ -2200,7 +2160,6 @@ menu.tr = function(text)
     end
     return text
 end
--- ESP labels are translated separately (Settings -> Interface -> Translation).
 menu.trEsp = function(text)
     if settings.lang == "ru" and menu.scopeEsp then
         return menu.ru[text] or text
@@ -2209,7 +2168,6 @@ menu.trEsp = function(text)
 end
 loot.trEsp = menu.trEsp
 
--- Smooth hover/selection values: each one eases linearly toward its target (botox-style ImAnimationHelper).
 menu.anim = {}
 menu.animAt = nil
 menu.hov = { x = 0, y = 0, w = 0, h = 0, a = 0, init = false }
@@ -2261,7 +2219,6 @@ menu.mix = function(a, b, t)
 end
 COL.mix = menu.mix
 
--- Animated hover plate: slides/fades toward the hovered rect instead of snapping.
 menu.animRect = function(h, target, rect, baseAlpha, dt)
     if STATE.bindActive("animOff") then
         if target then
@@ -2296,7 +2253,6 @@ menu.animRect = function(h, target, rect, baseAlpha, dt)
     end
 end
 
--- Menu fonts: a few built-in Drawing fonts, filtered by what Matcha actually provides.
 menu.fontPresets = {
     { value = "system", label = "System", w = 1.0 },
     { value = "mono", label = "Monospace", w = 1.16 },
@@ -2330,6 +2286,20 @@ local RESOURCE_OPTIONS = { "StoneOre", "IronOre", "SulfurOre", "Barrel", "Golden
 local ANIMAL_OPTIONS = { "Pig", "Wolf", "Bear", "Alligator", "Chicken" }
 
 local uiTabs = {
+    {
+        name = "Combat",
+        items = {
+            { kind = "section", label = "Aim assist" },
+            { kind = "toggle", label = "Enabled", key = "aimEnabled" },
+            { kind = "slider", label = "Distance", key = "aimDistance", min = 50, max = 2000, step = 10, decimals = 0 },
+            { kind = "section", label = "FOV" },
+            { kind = "toggle", label = "Show FOV", key = "aimFovShow" },
+            { kind = "slider", label = "Size", key = "aimFov", min = 20, max = 600, step = 5, decimals = 0 },
+            { kind = "section", label = "Smoothing" },
+            { kind = "slider", label = "Smoothness", key = "aimSmooth", min = 1, max = 100, step = 1, decimals = 0 },
+            { kind = "slider", label = "Prediction", key = "aimPredict", min = 0, max = 100, step = 1, decimals = 0 },
+        },
+    },
     {
         name = "Player",
         subs = {
@@ -2453,12 +2423,6 @@ for i = 1, #uiTabs do
     end
 end
 
--- ------------------------------------------------------------
--- Function keybinds (right-click a function row to configure).
--- settings[key] stays the master on/off switch (menu checkbox).
--- "always": the function just works while enabled (default).
--- "toggle"/"hold": the keybind only works while the function is enabled.
--- ------------------------------------------------------------
 STATE.bindActive = function(key)
     if settings[key] ~= true then
         return false
@@ -2549,7 +2513,6 @@ local function dtext(text, size, color, bold, z)
     return t
 end
 
--- Applies the selected menu font preset to every menu text (bold flag kept per object).
 menu.applyFont = function()
     local chosen = menu.fonts[1]
     for i = 1, #menu.fonts do
@@ -2587,7 +2550,7 @@ local function drect(color, z)
     s.Filled = true
     s.Color = color
     s.Outline = false
-    s.Transparency = 1 -- Matcha: 1 = opaque, 0 = invisible
+    s.Transparency = 1
     s.Visible = false
     s.ZIndex = z or 12
     return s
@@ -2595,9 +2558,6 @@ end
 
 local widthCache = {}
 
--- Matcha's Drawing.TextBounds gives a flat "~7 px per char" width which makes
--- labels with narrow letters look too wide (swatches drifted away from names).
--- Use Arial advance widths instead (the System font renders at ~0.86 scale).
 local CHAR_W = {
     [" "] = 278, ["!"] = 278, ['"'] = 355, ["#"] = 556, ["$"] = 556, ["%"] = 889,
     ["&"] = 667, ["'"] = 191, ["("] = 333, [")"] = 333, ["*"] = 389, ["+"] = 584,
@@ -2628,8 +2588,6 @@ local function measureText(text, baseSize, bold, S)
     if cached then
         return cached
     end
-    -- UTF-8 aware: Cyrillic letters are 2 bytes; counting bytes made every
-    -- Russian label twice as wide as it really is.
     local total = 0
     local i = 1
     local n = #text
@@ -2659,7 +2617,6 @@ local function measureText(text, baseSize, bold, S)
     return w
 end
 
--- Same measurement scaled for the selected menu font preset (other fonts are wider/narrower than System).
 menu.textW = function(text, baseSize, bold, S)
     return measureText(text, baseSize, bold, S) * (menu.fontW or 1)
 end
@@ -2671,6 +2628,33 @@ chrome.sidebar = drect(COL.sidebar, 11)
 chrome.divider = drect(COL.border, 12)
 chrome.titleText = dtext("Catastrophia", 15, COL.text, true, 20)
 chrome.hint = dtext("RShift", 11, COL.muted, false, 20)
+
+;(function()
+    local pink = Color3.fromRGB(255, 200, 235)
+    menu.rim = {}
+    for i = 1, 10 do
+        local s = dnew("Square")
+        if s then
+            s.Filled = false
+            s.Thickness = 1
+            s.Color = pink
+            s.Transparency = 0.08
+            s.Outline = false
+            s.Visible = false
+            s.ZIndex = 9
+            menu.rim[i] = s
+        end
+    end
+    menu.titleRule = {}
+    local segs = 12
+    local c0 = Color3.fromRGB(34, 34, 38)
+    for i = 1, segs do
+        local s = drect(COL.mix(c0, COL.accent, (i - 1) / (segs - 1)), 12)
+        if s then
+            menu.titleRule[i] = s
+        end
+    end
+end)()
 
 local hoverRect = drect(COL.hover, 15)
 hoverRect.Transparency = 0.35
@@ -2713,6 +2697,8 @@ for ti = 1, #uiTabs do
             item.text = dtext(item.label, 12, COL.muted, true, 20)
         elseif item.kind == "toggle" then
             item.box = drect(COL.track, 16)
+            item.bindBg = drect(COL.field, 15)
+            item.bindBg.Visible = false
             item.text = dtext(item.label, 13, COL.text, false, 20)
             item.bindText = dtext("", 11, COL.muted, false, 20)
             if item.colorKey then
@@ -2733,9 +2719,12 @@ for ti = 1, #uiTabs do
             end
         elseif item.kind == "slider" then
             item.text = dtext(item.label, 13, COL.text, false, 20)
-            item.valueText = dtext("", 12, COL.muted, false, 20)
-            item.track = drect(COL.track, 16)
+            item.valueText = dtext("", 12, COL.white, true, 20)
+            item.valueText.Outline = true
+            item.valueText.Center = true
+            item.track = drect(COL.field, 16)
             item.fill = drect(COL.accent, 17)
+            item.knob = drect(COL.white, 18)
         elseif item.kind == "multi" then
             item.text = dtext(item.label, 13, COL.text, false, 20)
             item.valueText = dtext("", 12, COL.muted, false, 20)
@@ -2825,7 +2814,6 @@ for _, ch in ipairs({ "r", "g", "b" }) do
     picker.values[ch] = dtext("0", 11, COL.text, false, 36)
 end
 
--- Keybind settings popup (opened by right-clicking a function row).
 (function()
 menu.bpUI = {}
 menu.bpUI.bg = drect(COL.panel, 40)
@@ -2938,11 +2926,10 @@ menu.layoutBindPop = function()
     menu.bpUI.hint.Position = Vector2.new(px + pad, py + ph - hintH + math.floor(4 * S + 0.5))
 end
 
--- Custom on-screen keybind list (Drawing), draggable by its title bar.
 menu.blUI = { rows = {} }
 menu.blUI.bg = drect(COL.panel, 58)
 menu.blUI.titleBar = drect(COL.title, 59)
-menu.blUI.title = dtext("Keybind list", 12, COL.text, true, 62)
+menu.blUI.title = dtext("Keybind list", 12, Color3.fromRGB(245, 220, 238), true, 62)
 for i = 1, math.max(1, #menu.bindItems) do
     menu.blUI.rows[i] = {
         bar = drect(COL.accent, 61),
@@ -3059,7 +3046,6 @@ end
 
 end)()
 
--- Separate large "Loot types" window (opened from Visuals -> ESP).
 local lootWin = { rows = {} }
 lootWin.bg = drect(COL.panel, 21)
 lootWin.titleBar = drect(COL.title, 22)
@@ -3100,16 +3086,6 @@ for i = 1, math.max(1, #loot.roster) do
     }
 end
 
--- ------------------------------------------------------------
--- Raid calculator: fully local planning window (no game access).
--- Buildings -> total dynamite -> iron / thread / gunpowder chain:
---   1 Dynamite = 25 Iron + 25 Thread + 100 Gunpowder
---   25 Iron = 250 IronOre (crafted in batches of 25)
---   10 Thread = 200 Grass = 4 Grass bushes; 50 Grass per bush
---   20 Gunpowder = 5 Fat + 10 Sulfur (crafted in batches of 20)
---   10 Sulfur = 100 SulfurOre
---   Fat comes from animals; a bear gives 15 Fat (best case estimate).
--- ------------------------------------------------------------
 ;(function()
     local rc = {
         open = false,
@@ -3380,12 +3356,10 @@ end)()
 
 menu.applyFont()
 
--- Re-applies every visible label after a language switch (and validates the value).
 menu.applyLang = function()
     if settings.lang ~= "ru" then
         settings.lang = "en"
     end
-    -- Translation scope: "Menu" / "ESP" checkboxes (empty list = both).
     local scope = settings.langScope
     local hasScope = type(scope) == "table" and #scope > 0
     menu.scopeMenu = not hasScope
@@ -3487,6 +3461,12 @@ local function applyVisibility()
     chrome.divider.Visible = v
     chrome.titleText.Visible = v
     chrome.hint.Visible = v
+    for i = 1, #menu.rim do
+        menu.rim[i].Visible = v
+    end
+    for i = 1, #menu.titleRule do
+        menu.titleRule[i].Visible = v
+    end
 
     for i = 1, #uiTabs do
         local tab = uiTabs[i]
@@ -3515,6 +3495,7 @@ local function applyVisibility()
                     item.text.Visible = show
                 elseif item.kind == "toggle" then
                     item.box.Visible = show
+                    item.bindBg.Visible = show and (item.bindLabel or "") ~= ""
                     item.text.Visible = show
                     if item.bindText then
                         item.bindText.Visible = show and (item.bindLabel or "") ~= ""
@@ -3541,6 +3522,7 @@ local function applyVisibility()
                     item.valueText.Visible = show
                     item.track.Visible = show
                     item.fill.Visible = show
+                    item.knob.Visible = show
                 elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
                     item.text.Visible = show
                     item.valueText.Visible = show
@@ -3837,10 +3819,6 @@ local function layoutLootWin()
     local gapSC = math.floor(4 * S + 0.5)
     local padR = math.floor(2 * S + 0.5)
     local cols = math.max(1, #loot.groups)
-    -- Same grid as the original (pre-localization) window: every column has
-    -- the same width, the toggle stays at the column's right edge and the
-    -- colour swatch sits right after the name. The width only grows when a
-    -- translated name is wider than the original 136px column allows.
     local nameScale = 1.05
     local maxNameW = 0
     for gi = 1, #loot.groups do
@@ -4050,6 +4028,28 @@ local function layoutMenu()
     chrome.divider.Position = Vector2.new(mx + sidebarW, my + titleH)
     chrome.divider.Size = Vector2.new(1, mh - titleH)
     chrome.titleText.Position = Vector2.new(mx + pad, my + math.floor(9 * S + 0.5))
+    for i = 1, #menu.rim do
+        local rim = menu.rim[i]
+        rim.Position = Vector2.new(mx - i, my - i)
+        rim.Size = Vector2.new(mw + i * 2, mh + i * 2)
+        rim.Color = COL.accent
+        rim.Transparency = 0.085 * (11 - i) / 10
+        rim.Visible = menu.visible
+    end
+    local ruleX = mx + math.floor(8 * S + 0.5)
+    local ruleW = mw - math.floor(12 * S + 0.5)
+    local ruleY = my + titleH - math.max(1, math.floor(2 * S + 0.5))
+    local ruleH = math.max(1, math.floor(1 * S + 0.5))
+    local segs = #menu.titleRule
+    local prevEdge = 0
+    for i = 1, segs do
+        local edge = math.floor(ruleW * i / segs + 0.5)
+        local seg = menu.titleRule[i]
+        seg.Position = Vector2.new(ruleX + prevEdge, ruleY)
+        seg.Size = Vector2.new(math.max(1, edge - prevEdge), ruleH)
+        seg.Visible = menu.visible
+        prevEdge = edge
+    end
     local hintText = menu.capturing and menu.tr("PRESS KEY") or keyName(settings.menuKey)
     if chrome.hintText ~= hintText then
         chrome.hintText = hintText
@@ -4182,17 +4182,20 @@ local function layoutMenu()
                     right = right - math.max(12, math.floor(18 * S + 0.5)) - math.floor(8 * S + 0.5)
                 end
                 item.bindText.Position = Vector2.new(right - bw, cy + math.floor(3 * S + 0.5))
+                local navH = math.max(14, math.floor(16 * S + 0.5))
+                local navPad = math.floor(5 * S + 0.5)
+                item.bindBg.Position = Vector2.new(math.floor(right - bw) - navPad, cy + math.floor((rowH - navH) / 2 + 0.5))
+                item.bindBg.Size = Vector2.new(bw + navPad * 2, navH)
             end
         elseif item.kind == "slider" then
-            item.text.Position = Vector2.new(cx, cy + math.floor(3 * S + 0.5))
-            local valW = menu.textW("0000", 12, false, S)
-            item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(2 * S + 0.5), cy + math.floor(3 * S + 0.5))
-            local trackH = math.max(2, math.floor(4 * S + 0.5))
-            local ty = cy + math.floor(21 * S + 0.5)
+            item.text.Position = Vector2.new(cx, cy + math.floor(1 * S + 0.5))
+            local trackH = math.max(12, math.floor(16 * S + 0.5))
+            local ty = cy + math.floor(16 * S + 0.5)
             item.track.Position = Vector2.new(cx, ty)
             item.track.Size = Vector2.new(cw, trackH)
-            item.fill.Position = Vector2.new(cx, ty)
+            item.valueText.Position = Vector2.new(cx + math.floor(cw / 2 + 0.5), ty + math.floor((trackH - 12 * S) / 2 + 2.5 * S + 0.5))
             item.trackH = trackH
+            item.trackW = cw
         elseif item.kind == "playerrow" then
             collectPlayerListRoster()
             local idx = (plist.page - 1) * plist.slots + (item.slot or 0)
@@ -4206,10 +4209,11 @@ local function layoutMenu()
                 item.h = 0
             end
         elseif item.kind == "button" then
+            item.text.Center = false
             item.text.Position = Vector2.new(cx, cy + small)
-            item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
+            item.arrow.Position = Vector2.new(cx + cw - math.floor(16 * S + 0.5), cy + math.floor((rowH - 12 * S) / 2 + 1 * S + 0.5))
         elseif item.kind == "multi" or item.kind == "choice" or item.kind == "keybind" then
-            item.text.Position = Vector2.new(cx, cy + small)
+            item.text.Position = Vector2.new(cx, cy + math.floor((rowH - 13 * S) / 2 + 1 * S + 0.5))
             local reserve = "99" .. menu.tr(" selected")
             if item.kind == "choice" then
                 reserve = menu.tr("Toggle")
@@ -4217,8 +4221,8 @@ local function layoutMenu()
                 reserve = menu.tr("Press a key...")
             end
             local valW = menu.textW(reserve, 12, false, S)
-            item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(24 * S + 0.5), cy + small)
-            item.arrow.Position = Vector2.new(cx + cw - math.floor(12 * S + 0.5), cy + small)
+            item.valueText.Position = Vector2.new(cx + cw - valW - math.floor(26 * S + 0.5), cy + math.floor((rowH - 12 * S) / 2 + 1 * S + 0.5))
+            item.arrow.Position = Vector2.new(cx + cw - math.floor(16 * S + 0.5), cy + math.floor((rowH - 12 * S) / 2 + 1 * S + 0.5))
         elseif item.kind == "pager" then
             item.text.Position = Vector2.new(cx, cy + small)
         elseif item.kind == "openpick" then
@@ -4278,6 +4282,18 @@ local function refreshWidgets()
     if COL.accentKey ~= accKey then
         COL.accentKey = accKey
         COL.accent = Color3.fromRGB(ar2, ag2, ab2)
+        if menu.rim then
+            for i = 1, #menu.rim do
+                menu.rim[i].Color = COL.accent
+            end
+        end
+        if menu.titleRule then
+            local ruleC0 = Color3.fromRGB(34, 34, 38)
+            local ruleN = #menu.titleRule
+            for i = 1, ruleN do
+                menu.titleRule[i].Color = COL.mix(ruleC0, COL.accent, ruleN > 1 and (i - 1) / (ruleN - 1) or 1)
+            end
+        end
     end
 
     for i = 1, #uiTabs do
@@ -4328,7 +4344,6 @@ local function refreshWidgets()
         end
     end
 
-    -- Row hover plate: slides between rows and fades on leave; hovered label brightens.
     menu.animRect(menu.hov, (menu.visible and menu.hoverRect) or nil, hoverRect, 0.35, dt)
     menu.animRect(popup.hov, (menu.visible and menu.openPopup) and popup.hoverTarget or nil, popup.hover, 0.35, dt)
     local owner = (menu.visible and menu.hoverOwner) or nil
@@ -4386,6 +4401,12 @@ local function refreshWidgets()
             if item.hex then
                 item.hex.Visible = false
             end
+            if item.bindBg then
+                item.bindBg.Visible = false
+            end
+            if item.knob then
+                item.knob.Visible = false
+            end
         end
         if item.kind == "toggle" then
             local on = settings[item.key] == true
@@ -4403,6 +4424,7 @@ local function refreshWidgets()
                 item.bindLabel = badge
                 item.bindText.Text = badge
                 item.bindText.Visible = menu.visible and badge ~= ""
+                item.bindBg.Visible = menu.visible and badge ~= ""
                 layoutMenu()
             end
             local fActive = on and STATE.bindActive(item.key)
@@ -4467,11 +4489,31 @@ local function refreshWidgets()
             elseif t > 1 then
                 t = 1
             end
-            local fw = math.floor(item.w * t)
-            if item.fillW ~= fw or item.fillH ~= item.trackH then
+            local th = item.trackH or 16
+            local tw = item.trackW or item.w
+            local tx = item.track.Position.X
+            local ty = item.track.Position.Y
+            local travel = math.max(0, tw - th)
+            local kx = math.floor(tx + t * travel + 0.5)
+            local fw = math.floor(th / 2 + t * travel + 0.5)
+            if fw < 0 then
+                fw = 0
+            elseif fw > tw then
+                fw = tw
+            end
+            if item.fillW ~= fw or item.fillH ~= th then
                 item.fillW = fw
-                item.fillH = item.trackH
-                item.fill.Size = Vector2.new(fw, item.trackH or 4)
+                item.fillH = th
+                item.fill.Size = Vector2.new(fw, th)
+            end
+            if item.fillX ~= tx or item.fillY ~= ty then
+                item.fillX, item.fillY = tx, ty
+                item.fill.Position = Vector2.new(tx, ty)
+            end
+            if item.knobX ~= kx or item.knobY ~= ty or item.knobS ~= th then
+                item.knobX, item.knobY, item.knobS = kx, ty, th
+                item.knob.Position = Vector2.new(kx, ty)
+                item.knob.Size = Vector2.new(th, th)
             end
             if item.fillAccent ~= accKey then
                 item.fillAccent = accKey
@@ -4485,7 +4527,13 @@ local function refreshWidgets()
                 end
             end
             local text
-            if count == 0 or count == #item.options then
+            if count == 0 then
+                if item.key == "langScope" then
+                    text = menu.tr("All")
+                else
+                    text = menu.tr("None")
+                end
+            elseif count == #item.options then
                 text = menu.tr("All")
             else
                 text = count .. menu.tr(" selected")
@@ -4804,7 +4852,7 @@ local function sbdRect(color, z)
     s.Filled = true
     s.Color = color
     s.Outline = false
-    s.Transparency = 1 -- Matcha: 1 = opaque
+    s.Transparency = 1
     s.Visible = false
     s.ZIndex = z or 6
     return s
@@ -4890,8 +4938,6 @@ local function collectScoreboardEntries()
     if not charactersFolder or not charactersFolder.Parent then
         return entries
     end
-    -- Only real online players: names from game.Players (covers characters
-    -- named by UserId too). Stale sleeper bodies / NPCs in Characters are ignored.
     local valid = {}
     local havePlayerList = false
     local okP, players = pcall(function()
@@ -5203,7 +5249,12 @@ local function activateToggle(item)
 end
 
 local function setSliderFromMouse(item, mx)
-    local t = (mx - item.x) / item.w
+    local th = item.trackH or 16
+    local travel = item.w - th
+    if travel < 1 then
+        travel = 1
+    end
+    local t = (mx - item.x - th / 2) / travel
     if t < 0 then
         t = 0
     elseif t > 1 then
@@ -5433,7 +5484,6 @@ local function pollCapture(focused)
         if down then
             if not ignore[vk] then
                 if vk == 0x1B then
-                    -- Esc while capturing a function bind resets only the key (keeps the type).
                     if menu.captureBind then
                         local fb = menu.binds[menu.captureBind]
                         if fb then
@@ -5500,7 +5550,6 @@ local function pollCapture(focused)
                     refreshWidgets()
                     return
                 end
-                -- Reserved menu keys are ignored silently: waiting for a valid key.
             end
         elseif ignore[vk] then
             ignore[vk] = nil
@@ -5529,7 +5578,6 @@ local function menuFrame(mx, my, pressed, rightPressed)
     menu.hoverRect = nil
     menu.hoverOwner = nil
 
-    -- Custom keybind list is drawn above the menu and consumes clicks on itself.
     local bl = menu.bindList
     if bl.dragging then
         return
@@ -6060,7 +6108,8 @@ local function menuFrame(mx, my, pressed, rightPressed)
                         end
                     end
                 end
-                if item.h ~= 0 and inside(mx, my, item.x, item.y, item.w, item.rowH) then
+                local hitH = item.kind == "slider" and item.h or item.rowH
+                if item.h ~= 0 and inside(mx, my, item.x, item.y, item.w, hitH) then
                     if item.kind == "toggle" then
                         activateToggle(item)
                     elseif item.kind == "multi" then
@@ -6143,7 +6192,8 @@ local function menuFrame(mx, my, pressed, rightPressed)
     local tab = uiTabs[menu.tab]
     for i = 1, #tab.items do
         local item = tab.items[i]
-        if item.kind ~= "section" and item.h ~= 0 and inside(mx, my, item.x, item.y - 1, item.w, (item.rowH or item.h) + 2) then
+        local hoverH = item.kind == "slider" and item.h or (item.rowH or item.h)
+        if item.kind ~= "section" and item.h ~= 0 and inside(mx, my, item.x, item.y - 1, item.w, hoverH + 2) then
             hoverItem = item
             break
         end
@@ -6154,7 +6204,8 @@ local function menuFrame(mx, my, pressed, rightPressed)
     menu.hoverItem = hoverItem
 
     if hoverItem then
-        menu.hoverRect = { x = hoverItem.x - 6, y = hoverItem.y - 1, w = hoverItem.w + 12, h = (hoverItem.rowH or hoverItem.h) + 2 }
+        local hrH = hoverItem.kind == "slider" and hoverItem.h or (hoverItem.rowH or hoverItem.h)
+        menu.hoverRect = { x = hoverItem.x - 6, y = hoverItem.y - 1, w = hoverItem.w + 12, h = hrH + 2 }
         menu.hoverOwner = hoverItem
     elseif menu.expanded and menu.expanded.options then
         local expandedHere = false
@@ -6238,6 +6289,189 @@ local function openMenu()
     refreshWidgets()
 end
 
+;(function()
+    local fovRects = {}
+    local fovCount = 144
+    for i = 1, fovCount do
+        local r = drect(COL.accent, 70)
+        r.Visible = false
+        r.Transparency = 0.6
+        fovRects[i] = r
+    end
+    local aim = {}
+    menu.aim = aim
+
+    local function hideFov()
+        for i = 1, fovCount do
+            if fovRects[i].Visible then
+                fovRects[i].Visible = false
+            end
+        end
+    end
+
+    local function drawFov()
+        local radius = tonumber(settings.aimFov) or 120
+        if radius < 20 then
+            radius = 20
+        end
+        local cx, cy = viewX * 0.5, viewY * 0.5
+        local spacing = 2 * math.pi * radius / fovCount
+        local dot = math.max(2, math.min(8, math.floor(spacing * 0.8 + 0.5)))
+        local halfDot = dot * 0.5
+        for i = 1, fovCount do
+            local ang = (i - 1) / fovCount * math.pi * 2
+            local r = fovRects[i]
+            r.Position = Vector2.new(math.floor(cx + math.cos(ang) * radius - halfDot + 0.5), math.floor(cy + math.sin(ang) * radius - halfDot + 0.5))
+            r.Size = Vector2.new(dot, dot)
+            r.Color = COL.accent
+            r.Visible = true
+        end
+    end
+
+    local function findTarget()
+        if not charactersFolder or not charactersFolder.Parent then
+            return nil
+        end
+        local okKids, kids = pcall(function()
+            return charactersFolder:GetChildren()
+        end)
+        if not okKids or type(kids) ~= "table" then
+            return nil
+        end
+        local myChar = player and player.Character
+        local fov = tonumber(settings.aimFov) or 120
+        local maxDist = tonumber(settings.aimDistance) or 600
+        local maxDistSq = maxDist * maxDist
+        local cx, cy = viewX * 0.5, viewY * 0.5
+        local best, bestScore, bestHigh = nil, nil, false
+        for i = 1, #kids do
+            local model = kids[i]
+            if model ~= myChar then
+                local label = characterLabel(model)
+                local tag = getPlayerTag(label)
+                if tag ~= "whitelist" then
+                    local okCheck, alive, part, vel = pcall(function()
+                        local hum = model:FindFirstChildOfClass("Humanoid") or model:FindFirstChild("Humanoid")
+                        if not hum or hum.Health <= 0 then
+                            return false, nil
+                        end
+                        local p = model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso") or model:FindFirstChild("HumanoidRootPart")
+                        if not p or not p.Parent then
+                            return false, nil
+                        end
+                        local v = nil
+                        local okV, av = pcall(function()
+                            return p.AssemblyLinearVelocity
+                        end)
+                        if okV and av and av.X then
+                            v = av
+                        end
+                        return true, p, v
+                    end)
+                    if okCheck and alive and part then
+                        local pos = part.Position
+                        if sanePos(pos) then
+                            local dx3, dy3, dz3 = pos.X - camX, pos.Y - camY, pos.Z - camZ
+                            if dx3 * dx3 + dy3 * dy3 + dz3 * dz3 <= maxDistSq then
+                                local ax, ay, az = pos.X, pos.Y, pos.Z
+                                local pred = tonumber(settings.aimPredict) or 0
+                                if pred > 0 and vel then
+                                    local lead = pred * 0.004
+                                    ax = ax + vel.X * lead
+                                    ay = ay + vel.Y * lead
+                                    az = az + vel.Z * lead
+                                end
+                                local sx, sy, ok = projectPoint(ax, ay, az)
+                                if ok and sx and sy then
+                                    local dx = sx - cx
+                                    local dy = sy - cy
+                                    local d2 = dx * dx + dy * dy
+                                    if d2 <= fov * fov then
+                                        local high = tag == "high"
+                                        local better = false
+                                        if not best then
+                                            better = true
+                                        elseif high and not bestHigh then
+                                            better = true
+                                        elseif high == bestHigh and d2 < bestScore then
+                                            better = true
+                                        end
+                                        if better then
+                                            bestScore = d2
+                                            bestHigh = high
+                                            best = { pos = pos, dx = dx, dy = dy }
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    aim.step = function(now)
+        local active = STATE.bindActive("aimEnabled")
+        if not active or menu.visible or menu.capturing or not isrbxactive() then
+            hideFov()
+            aim.lastAt = now
+            return
+        end
+        if not refreshCamera() then
+            hideFov()
+            aim.lastAt = now
+            return
+        end
+        if settings.aimFovShow == true then
+            drawFov()
+        else
+            hideFov()
+        end
+        local target = findTarget()
+        if not target then
+            aim.lastAt = now
+            return
+        end
+        local last = aim.lastAt or now
+        aim.lastAt = now
+        local dt = now - last
+        if dt < 0 or dt > 0.1 then
+            dt = 1 / 60
+        end
+        local smooth = tonumber(settings.aimSmooth) or 15
+        if smooth < 1 then
+            smooth = 1
+        end
+        local base = 1 / (smooth ^ 0.55)
+        local alpha = 1 - (1 - base) ^ (dt * 60)
+        if alpha > 1 then
+            alpha = 1
+        elseif alpha < 0 then
+            alpha = 0
+        end
+        local okM, mover = pcall(function()
+            return mousemoverel
+        end)
+        if not okM or type(mover) ~= "function" then
+            return
+        end
+        local mx = target.dx * alpha
+        local my = target.dy * alpha
+        if smooth <= 1 then
+            if math.abs(target.dx) < 0.5 and math.abs(target.dy) < 0.5 then
+                return
+            end
+            mx = target.dx
+            my = target.dy
+        elseif math.abs(mx) < 0.2 and math.abs(my) < 0.2 then
+            return
+        end
+        pcall(mover, mx, my)
+    end
+end)()
+
 STATE.conn = RunService.RenderStepped:Connect(function()
     if not STATE.alive then
         return
@@ -6245,8 +6479,10 @@ STATE.conn = RunService.RenderStepped:Connect(function()
     local now = tick()
 
     refreshPlayerPos(now)
+    if menu.aim then
+        menu.aim.step(now)
+    end
 
-    -- Menu key, scoreboard key and key capture are sampled at ~30 Hz.
     if now - lastInputAt >= TOGGLE_INTERVAL then
         lastInputAt = now
         local focused = isrbxactive() and true or false
@@ -6255,7 +6491,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
             menuDown = iskeypressed(settings.menuKey) and true or false
         end
 
-        -- Function keybinds: Toggle/Hold work only while the function itself is enabled.
         do
             local changed = false
             local capturing = menu.capturing
@@ -6333,7 +6568,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         end
     end
 
-    -- While the menu is open, mouse/clicks/drag are polled at ~120 Hz.
     local menuOpen = menu.visible or menu.capturing
     if menuOpen then
         if now - lastMenuAt >= MENU_INTERVAL then
@@ -6377,7 +6611,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         end
     end
 
-    -- On-screen keybind list: drag by its title bar every frame (menu may be closed).
     do
         local bl = menu.bindList
         if mouse then
@@ -6426,8 +6659,6 @@ STATE.conn = RunService.RenderStepped:Connect(function()
 
     renderScoreboard(now)
 
-    -- Incremental world scan: a few loop iterations per frame, so enabling
-    -- Protection Signs / Raid Logger / Doors no longer freezes the overlay.
     if scanCo then
         stepScan()
         if dirty then
