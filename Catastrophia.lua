@@ -20,6 +20,7 @@ local settings = {
     resolveNames = false,
     showAnimals = false,
     showSoldiers = false,
+    showSoldierHP = true,
     showMonsters = false,
     showChestSmall = false,
     showChestLarge = false,
@@ -58,12 +59,15 @@ local settings = {
     lang = "en",
     langScope = { "Menu", "ESP" },
     animOff = false,
+    blockInput = false,
     scoreboard = false,
     scoreboardLocal = true,
     funcBinds = "",
     bindListX = 24,
     bindListY = 140,
     showBindList = true,
+    showTooltips = false,
+    tooltipDelay = 0.5,
     colorScoreboardLocal = "ff8c42",
     lootColors = {},
     lootHidden = {},
@@ -163,6 +167,10 @@ if prevState then
             prevState.conn:Disconnect()
         end)
         prevState.conn = nil
+    end
+    if prevState.releaseInputBlock then
+        pcall(prevState.releaseInputBlock)
+        prevState.releaseInputBlock = nil
     end
     local oldDrawings = prevState.drawings
     prevState.drawings = nil
@@ -531,7 +539,7 @@ local function partFrom(model, preferredName)
     return nil
 end
 
-local function addTarget(part, text, color, dynamic, maxDist, yOffset)
+local function addTarget(part, text, color, dynamic, maxDist, yOffset, hpPart)
     if not part then
         return
     end
@@ -547,6 +555,7 @@ local function addTarget(part, text, color, dynamic, maxDist, yOffset)
         dynamic = dynamic == true,
         maxDist = maxDist,
         yOffset = yOffset or LABEL_Y_OFFSET,
+        hpPart = hpPart,
     }
     if not entry.dynamic then
         local pos = part.Position
@@ -1072,7 +1081,11 @@ local function rebuildTargets()
                 scanYield()
                 local part = partFrom(kids[i], "HumanoidRootPart")
                 if part then
-                    addTarget(part, loot.trEsp("Soldier"), soldierColor, true, nil, SOLDIER_Y_OFFSET)
+                    local soldierHum = nil
+                    pcall(function()
+                        soldierHum = kids[i]:FindFirstChildOfClass("Humanoid") or kids[i]:FindFirstChild("Humanoid")
+                    end)
+                    addTarget(part, loot.trEsp("Soldier"), soldierColor, true, nil, SOLDIER_Y_OFFSET, soldierHum)
                 end
             end
         end
@@ -1334,9 +1347,18 @@ local function renderESP()
                         used = used + 1
                         if used <= MAX_LABELS then
                             local data = espData[used]
-                            if data.text ~= target.text then
-                                data.label.Text = target.text
-                                data.text = target.text
+                            local targetText = target.text
+                            if target.hpPart and settings.showSoldierHP == true then
+                                local okHp, hpNow = pcall(function()
+                                    return target.hpPart.Health
+                                end)
+                                if okHp and type(hpNow) == "number" then
+                                    targetText = target.text .. "\n" .. loot.trEsp("HP: ") .. math.floor(math.max(0, hpNow) + 0.5)
+                                end
+                            end
+                            if data.text ~= targetText then
+                                data.label.Text = targetText
+                                data.text = targetText
                             end
                             local colorKey = target.colorKey
                             if data.colorKey ~= colorKey then
@@ -2025,7 +2047,7 @@ local function colorToHex(r, g, b)
 end
 
 local BASE_W = 560
-local BASE_H = 470
+local BASE_H = 490
 local BASE_TITLE_H = 34
 local BASE_SIDEBAR_W = 132
 local BASE_ROW_H = 22
@@ -2091,7 +2113,7 @@ menu.ru = {
     ["Whitelist Color"] = "Цвет друга", ["High Priority Color"] = "Цвет приоритета",
     ["Military Crate"] = "Военный ящик", ["Loot"] = "Лут", ["Loot types"] = "Типы лута",
     ["Resources"] = "Ресурсы", ["Resource Types"] = "Типы ресурсов",
-    ["Soldiers"] = "Солдаты", ["Animals"] = "Животные", ["Animal Types"] = "Типы животных",
+    ["Soldiers"] = "Солдаты", ["Show HP"] = "Показывать HP", ["Animals"] = "Животные", ["Animal Types"] = "Типы животных",
     ["Monsters"] = "Монстры", ["Monster Types"] = "Типы монстров",
     ["Local player"] = "Локальный игрок", ["Keybind"] = "Клавиша", ["Keybind Type"] = "Режим клавиши",
     ["Toggle"] = "Переключение", ["Hold"] = "Удержание",
@@ -2101,10 +2123,12 @@ menu.ru = {
     ["Sleepers"] = "Спящие", ["Sleeping Bags"] = "Спальники",
     ["Max Distance"] = "Макс. дистанция", ["Resolve nicknames"] = "Корректировать имена",
     ["Accent Color"] = "Акцентный цвет", ["Menu Font"] = "Шрифт меню", ["Remove animations"] = "Убрать анимации", ["Menu Keybind"] = "Клавиша меню",
+    ["Block input if menu open"] = "Блокировать ввод пока открыта меню",
     ["Language"] = "Язык", ["English"] = "English",
     ["Translation"] = "Перевод", ["Menu"] = "Меню", ["ESP"] = "ESP",
     ["Always"] = "Всегда", ["Key"] = "Клавиша", ["Type"] = "Тип", ["Unbound"] = "Не назначена",
     ["Keybinds"] = "Клавиши", ["Scoreboard"] = "Скорборд", ["Keybind list"] = "Список клавиш",
+    ["Show tooltips"] = "Показывать подсказки", ["Tooltip delay"] = "Задержка подсказок",
     ["Show in list"] = "Показывать в списке",
     ["Forbidden key"] = "Клавиша запрещена", ["Menu key"] = "Клавиша меню",
     ["Door"] = "Дверь", ["Soldier"] = "Солдат", ["Sleeper"] = "Спящий", ["Sleeping bag"] = "Спальник", ["Animal"] = "Животное",
@@ -2355,7 +2379,7 @@ local uiTabs = {
                     { kind = "toggle", label = "Resources", key = "showResources" },
                     { kind = "multi", label = "Resource Types", key = "resourceFilter", options = RESOURCE_OPTIONS, colorKeys = RESOURCE_COLOR_KEYS },
                     { kind = "section", label = "Mobs" },
-                    { kind = "toggle", label = "Soldiers", key = "showSoldiers", colorKey = "colorSoldier" },
+                    { kind = "toggle", label = "Soldiers", key = "showSoldiers", colorKey = "colorSoldier", options = { { label = "Show HP", key = "showSoldierHP" } } },
                     { kind = "toggle", label = "Animals", key = "showAnimals" },
                     { kind = "multi", label = "Animal Types", key = "animalFilter", options = ANIMAL_OPTIONS, colorKeys = ANIMAL_COLORS.keys },
                     { kind = "toggle", label = "Monsters", key = "showMonsters" },
@@ -2374,6 +2398,14 @@ local uiTabs = {
                         },
                     },
                     { kind = "toggle", label = "Keybind list", key = "showBindList" },
+                    {
+                        kind = "toggle",
+                        label = "Show tooltips",
+                        key = "showTooltips",
+                        options = {
+                            { kind = "slider", label = "Tooltip delay", key = "tooltipDelay", min = 0, max = 5, step = 0.25, decimals = 2 },
+                        },
+                    },
                 },
             },
         },
@@ -2408,6 +2440,7 @@ local uiTabs = {
             { kind = "openpick", label = "Accent Color", key = "accent" },
             { kind = "choice", label = "Menu Font", key = "menuFont", options = menu.fontOptLabels, values = menu.fontOptValues },
             { kind = "toggle", label = "Remove animations", key = "animOff" },
+            { kind = "toggle", label = "Block input if menu open", key = "blockInput" },
             { kind = "keybind", label = "Menu Keybind", key = "menuKey" },
             { kind = "choice", label = "Language", key = "lang", options = { "English", "Русский" }, values = { "en", "ru" } },
             { kind = "multi", label = "Translation", key = "langScope", options = { "Menu", "ESP" } },
@@ -2710,10 +2743,19 @@ for ti = 1, #uiTabs do
                 item.panel = drect(COL.panel, 14)
                 for oi = 1, #item.options do
                     local opt = item.options[oi]
-                    opt.box = drect(COL.track, 16)
-                    opt.text = dtext(opt.label, 12, COL.text, false, 20)
-                    if opt.colorKey then
-                        opt.colorBtn = drect(COL.muted, 16)
+                    if opt.kind == "slider" then
+                        opt.text = dtext(opt.label, 12, COL.text, false, 20)
+                        opt.valueText = dtext("0.00", 11, COL.white, true, 20)
+                        opt.valueText.Center = false
+                        opt.track = drect(COL.field, 16)
+                        opt.fill = drect(COL.accent, 17)
+                        opt.knob = drect(COL.white, 18)
+                    else
+                        opt.box = drect(COL.track, 16)
+                        opt.text = dtext(opt.label, 12, COL.text, false, 20)
+                        if opt.colorKey then
+                            opt.colorBtn = drect(COL.muted, 16)
+                        end
                     end
                 end
             end
@@ -3441,6 +3483,471 @@ end
 
 menu.applyLang()
 
+menu.tipEn = {
+    aimEnabled = "Turns aim assist on or off. While enabled, it smoothly moves your mouse toward the best target inside the FOV.",
+    aimDistance = "Maximum distance to a target. Targets farther than this value are ignored by aim assist.",
+    aimFovShow = "Draws the FOV circle on screen so you can see the aim assist area.",
+    aimFov = "Radius of the aim assist FOV in pixels. Only targets inside this circle can be selected.",
+    aimSmooth = "Makes aim assist smoother and softer. The higher the value, the slower and gentler the aim moves.",
+    aimPredict = "Predicts where the target will be based on its current part velocity. 55 is the normal value.",
+    showPlayers = "Shows players through walls with the selected elements: name, box, health and distance.",
+    playerName = "Shows the player's nickname above their ESP.",
+    playerBox = "Draws a box around each player.",
+    playerHealth = "Shows a health bar next to each player.",
+    playerHealthText = "Shows the player's health as a number.",
+    playerDistance = "Shows the distance from you to the player in meters.",
+    playerMaxDistance = "Maximum distance at which players are shown by ESP. 0 means no limit.",
+    playerrow = "Click to assign a tag to this player: friend (whitelist), high priority, or none. Whitelisted players are ignored by aim assist.",
+    colorWhitelist = "Color used to highlight whitelisted players (friends) in ESP.",
+    colorHighPriority = "Color used to highlight high priority players. Aim assist targets them first.",
+    showMilitaryCrate = "Shows military crates on the map.",
+    showLoot = "Shows loot containers and items on the map.",
+    loot = "Opens a list where you can choose which loot items to show and set their colors.",
+    showResources = "Shows gatherable resources on the map.",
+    resourceFilter = "Choose which resource types are shown by ESP.",
+    showSoldiers = "Shows NPC soldiers and their health.",
+showSoldierHP = "Shows the soldier's health below its ESP label.",
+    showAnimals = "Shows animals on the map.",
+    animalFilter = "Choose which animal types are shown by ESP.",
+    showMonsters = "Shows monsters on the map.",
+    monsterFilter = "Choose which monster types are shown by ESP.",
+    scoreboard = "Shows the players currently on the server and their health.",
+    scoreboardLocal = "Highlights your own row on the scoreboard with a custom color.",
+    showBindList = "Shows the list of keybinds that are active right now.",
+    showTooltips = "Shows a short description when you hover over a setting. The delay can be changed in its settings (...).",
+    tooltipDelay = "How long you need to hover over a setting before its tooltip appears. 0 means instant.",
+    showChestSmall = "Shows small chests on the map.",
+    showChestLarge = "Shows large chests on the map.",
+    showChestPrivate = "Shows private chests (lockers) on the map.",
+    showChestStrong = "Shows strong chests (safes) on the map.",
+    showDoors = "Shows doors on the map.",
+    showDoorHP = "Shows door health next to the door.",
+    doorMaxDistance = "Maximum distance at which doors are shown.",
+    showProtectionSigns = "Shows protection signs around bases.",
+    showRaidLogger = "Highlights raid logger objects.",
+    showTripBomb = "Shows trip bombs placed on the map.",
+    raidcalc = "Opens a calculator that estimates the resources needed to destroy buildings.",
+    showSleepers = "Shows sleeping players and their names.",
+    showSleepingBags = "Shows sleeping bags owned by players.",
+    maxDistance = "Maximum distance for world ESP objects such as crates, loot, resources and doors.",
+    resolveNames = "Resolves usernames on sleepers and sleeping bags by sending requests to Roblox sites. This feature WILL cause lag because such requests are not cheap.",
+    accent = "Changes the accent color used in the menu and interface.",
+    menuFont = "Changes the font used in the menu.",
+    animOff = "Removes smooth animations in the menu. Enable this option if animations annoy you.",
+    blockInput = "Blocks all Roblox input while the menu is open. Only the menu works: clicks, keybinds and character controls in the game are ignored.",
+    menuKey = "Key used to open and close the menu. Click to bind a new key.",
+    lang = "Changes the language of the menu.",
+    langScope = "Choose which parts are translated: the menu, ESP, or both.",
+    pager = "Click to switch to the next page of players.",
+}
+
+menu.tipRu = {
+    aimEnabled = "Включает или выключает аим ассист. Пока он включён, прицел плавно ведётся к лучшей цели внутри FOV.",
+    aimDistance = "Максимальная дистанция до цели. Цели дальше этого значения игнорируются аим ассистом.",
+    aimFovShow = "Рисует круг FOV на экране, чтобы было видно зону работы аим ассиста.",
+    aimFov = "Радиус FOV аим ассиста в пикселях. Выбираются только цели внутри этого круга.",
+    aimSmooth = "Сглаживает аим, делая его мягче и слабее реагирующим. Чем выше число, тем медленнее и мягче движение прицела.",
+    aimPredict = "Предсказывает, куда сместится цель, учитывая скорость её части. 55 это нормальное значение. Чем выше, тем сильнее предсказание.",
+    showPlayers = "Показывает игроков через стены с выбранными элементами: имя, бокс, здоровье и дистанция.",
+    playerName = "Показывает ник игрока над его ESP.",
+    playerBox = "Рисует бокс вокруг игрока.",
+    playerHealth = "Показывает полосу здоровья рядом с игроком.",
+    playerHealthText = "Показывает здоровье игрока числом.",
+    playerDistance = "Показывает расстояние от вас до игрока в метрах.",
+    playerMaxDistance = "Максимальная дистанция, на которой игроки показываются в ESP. 0 значит без ограничений.",
+    playerrow = "Клик назначает игроку метку: друг (белый список), приоритет или ничего. Игроки из белого списка игнорируются аим ассистом.",
+    colorWhitelist = "Цвет, которым выделяются игроки из белого списка (друзья) в ESP.",
+    colorHighPriority = "Цвет, которым выделяются приоритетные игроки. Аим ассист выбирает их первыми.",
+    showMilitaryCrate = "Показывает военные ящики на карте.",
+    showLoot = "Показывает контейнеры и предметы лута на карте.",
+    loot = "Открывает список, где можно выбрать, какие предметы лута показывать, и настроить их цвета.",
+    showResources = "Показывает добываемые ресурсы на карте.",
+    resourceFilter = "Выберите, какие типы ресурсов показываются в ESP.",
+    showSoldiers = "Показывает NPC-солдат и их здоровье.",
+    showSoldierHP = "Показывает здоровье солдата под его ESP-подписью.",
+    showAnimals = "Показывает животных на карте.",
+    animalFilter = "Выберите, какие виды животных показываются в ESP.",
+    showMonsters = "Показывает монстров на карте.",
+    monsterFilter = "Выберите, какие виды монстров показываются в ESP.",
+    scoreboard = "Показывает игроков, которые сейчас на сервере, и их здоровье.",
+    scoreboardLocal = "Выделяет вашу строку в скорборде отдельным цветом.",
+    showBindList = "Показывает список биндов, которые сейчас активны.",
+    showTooltips = "Показывает краткое описание при наведении на функцию. Задержку можно изменить в настройках (...).",
+    tooltipDelay = "Через сколько секунд после наведения появится подсказка. 0 значит показывать сразу.",
+    showChestSmall = "Показывает маленькие сундуки на карте.",
+    showChestLarge = "Показывает большие сундуки на карте.",
+    showChestPrivate = "Показывает личные шкафчики на карте.",
+    showChestStrong = "Показывает сейфы на карте.",
+    showDoors = "Показывает двери на карте.",
+    showDoorHP = "Показывает здоровье двери рядом с ней.",
+    doorMaxDistance = "Максимальная дистанция, на которой показываются двери.",
+    showProtectionSigns = "Показывает таблички защиты вокруг баз.",
+    showRaidLogger = "Подсвечивает объекты рейд логгера.",
+    showTripBomb = "Показывает установленные липкие бомбы на карте.",
+    raidcalc = "Открывает калькулятор, который считает ресурсы для разрушения построек.",
+    showSleepers = "Показывает спящих игроков и их имена.",
+    showSleepingBags = "Показывает спальники игроков.",
+    maxDistance = "Максимальная дистанция для объектов мира в ESP: ящики, лут, ресурсы и двери.",
+    resolveNames = "Корректирует имена на спящих и спальниках через запросы к сайтам Roblox. Скрипт БУДЕТ лагать: такие запросы слишком дорогие.",
+    accent = "Меняет акцентный цвет меню и интерфейса.",
+    menuFont = "Меняет шрифт меню.",
+    animOff = "Убирает плавные анимации в меню. Включите, если анимации вас раздражают.",
+    blockInput = "Полностью блокирует ввод в игру, пока меню открыто. Работает только меню: клики, горячие клавиши и управление персонажем в игре игнорируются.",
+    menuKey = "Клавиша открытия и закрытия меню. Нажмите, чтобы назначить новую.",
+    lang = "Меняет язык меню.",
+    langScope = "Выберите, что переводить: меню, ESP или всё вместе.",
+    pager = "Нажмите, чтобы перейти на следующую страницу игроков.",
+}
+
+menu.tooltip = {
+    key = nil,
+    text = nil,
+    started = 0,
+    pendingKey = nil,
+    pendingN = 0,
+    shown = false,
+    lineKey = nil,
+    lines = {},
+    w = 0,
+    h = 0,
+    alpha = 0,
+}
+menu.tooltip.bg = drect(COL.panel, 95)
+menu.tooltip.bg.Transparency = 0.96
+menu.tooltip.bar = drect(COL.accent, 96)
+menu.tooltip.texts = {}
+for i = 1, 8 do
+    menu.tooltip.texts[i] = dtext("", 12, COL.text, false, 97)
+end
+menu.tooltip.textFade = pcall(function()
+    menu.tooltip.texts[1].Transparency = 1
+end)
+
+menu.tooltipKeyFor = function(item)
+    if not item then
+        return nil
+    end
+    if item.key then
+        return item.key
+    end
+    if item.action then
+        return item.action
+    end
+    if item.label then
+        return item.label
+    end
+    if item.kind == "playerrow" then
+        return nil
+    end
+    if item.kind == "pager" then
+        return "pager"
+    end
+    return nil
+end
+
+menu.tooltipTextFor = function(key)
+    local en = menu.tipEn[key]
+    local ru = menu.tipRu[key]
+    if settings.lang == "ru" and menu.scopeMenu then
+        return ru or en
+    end
+    return en or ru
+end
+
+menu.wrapTooltip = function(text, maxW, S)
+    local lines = {}
+    local cur = ""
+    for word in string.gmatch(text, "%S+") do
+        local cand = cur == "" and word or (cur .. " " .. word)
+        if menu.textW(cand, 12, false, S) <= maxW or cur == "" then
+            cur = cand
+        else
+            lines[#lines + 1] = cur
+            cur = word
+        end
+    end
+    if cur ~= "" then
+        lines[#lines + 1] = cur
+    end
+    return lines
+end
+
+menu.hideTooltip = function()
+    menu.tooltip.bg.Visible = false
+    menu.tooltip.bar.Visible = false
+    for i = 1, #menu.tooltip.texts do
+        menu.tooltip.texts[i].Visible = false
+    end
+end
+
+menu.updateTooltip = function(now, dt)
+    local tip = menu.tooltip
+    local enabled = settings.showTooltips == true
+    if not enabled or not menu.visible then
+        tip.key = nil
+        tip.tab = nil
+        tip.text = nil
+        tip.pendingKey = nil
+        tip.pendingN = 0
+        tip.shown = false
+        tip.alpha = 0
+        menu.hideTooltip()
+        return
+    end
+    local detected = nil
+    local inPane = false
+    local blocked = menu.openPopup ~= nil or menu.picker ~= nil or menu.bindPop ~= nil or menu.capturing or menu.dragging or (menu.raidCalc and menu.raidCalc.open) or (loot and loot.open)
+    if not blocked and mouse then
+        local mx, my = mouse.X, mouse.Y
+        local tab = uiTabs[menu.tab]
+        if tab then
+            inPane = tab.paneX ~= nil and mx >= tab.paneX - 2 and mx <= tab.paneX + tab.paneW + 2 and my >= tab.paneTop - 2 and my <= tab.paneBottom + 2
+            for i = 1, #tab.items do
+                local item = tab.items[i]
+                local bandH = item.h
+                if item == menu.expanded then
+                    bandH = item.rowH or item.h
+                end
+                if item.kind ~= "section" and item.h ~= 0 and not item.hidden and mx >= item.x and mx <= item.x + item.w and my >= item.y and my < item.y + bandH then
+                    detected = item
+                    break
+                end
+            end
+            if not detected and menu.expanded and menu.expanded.options then
+                local expandedHere = false
+                for i = 1, #tab.items do
+                    if tab.items[i] == menu.expanded then
+                        expandedHere = true
+                        break
+                    end
+                end
+                if expandedHere then
+                    for oi = 1, #menu.expanded.options do
+                        local opt = menu.expanded.options[oi]
+                        if opt.hx and opt.hy and mx >= opt.hx and mx <= opt.hx + opt.hw and my >= opt.hy and my <= opt.hy + opt.hh then
+                            detected = opt
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local key = nil
+    if detected then
+        key = menu.tooltipKeyFor(detected)
+        if key and not (menu.tipEn[key] or menu.tipRu[key]) then
+            key = nil
+        end
+    end
+    if key ~= tip.key then
+        local need = 3
+        if key == nil then
+            need = 2
+        elseif tip.shown == true and tip.alpha > 0.01 then
+            need = 9
+        end
+        if key == tip.pendingKey then
+            tip.pendingN = (tip.pendingN or 0) + 1
+        else
+            tip.pendingKey = key
+            tip.pendingN = 1
+        end
+        if tip.pendingN >= need then
+            local wasShown = tip.shown == true and tip.alpha > 0.01 and tip.key ~= nil
+            tip.key = key
+            tip.tab = key and menu.tab or nil
+            tip.pendingKey = key
+            tip.pendingN = 0
+            tip.text = key and menu.tooltipTextFor(key) or nil
+            tip.lineKey = nil
+            if key and wasShown then
+                tip.shown = true
+            else
+                tip.started = now
+                tip.shown = false
+                if key then
+                    tip.alpha = 0
+                end
+            end
+        end
+    else
+        tip.pendingKey = key
+        tip.pendingN = 0
+    end
+    if tip.key and tip.text then
+        local textNow = menu.tooltipTextFor(tip.key)
+        if textNow and textNow ~= tip.text then
+            tip.text = textNow
+            tip.lineKey = nil
+        end
+    end
+    local delay = tonumber(settings.tooltipDelay) or 0
+    if delay < 0 then
+        delay = 0
+    elseif delay > 5 then
+        delay = 5
+    end
+    if tip.key and tip.text and not tip.shown and now - tip.started >= delay then
+        tip.shown = true
+    end
+    local want = tip.key ~= nil and tip.shown == true and tip.text ~= nil
+    local off = STATE.bindActive("animOff")
+    if off then
+        tip.alpha = want and 1 or 0
+    elseif want then
+        tip.alpha = tip.alpha + (1 - tip.alpha) * (1 - math.exp(-dt * 18))
+        if tip.alpha > 0.995 then
+            tip.alpha = 1
+        end
+    else
+        tip.alpha = tip.alpha + (0 - tip.alpha) * (1 - math.exp(-dt * 32))
+        if tip.alpha < 0.01 then
+            tip.alpha = 0
+        end
+    end
+    if tip.alpha <= 0.01 then
+        menu.hideTooltip()
+        return
+    end
+    local S = menu.S or 1
+    local lineKey = tip.text .. "|" .. tostring(menu.fontActive) .. "|" .. tostring(S) .. "|" .. tostring(settings.lang) .. "|" .. tostring(menu.scopeMenu)
+    if tip.lineKey ~= lineKey then
+        tip.lineKey = lineKey
+        local maxW = math.floor(290 * S + 0.5)
+        tip.lines = menu.wrapTooltip(tip.text, maxW, S)
+        if #tip.lines > #tip.texts then
+            local extra = table.remove(tip.lines, #tip.texts + 1)
+            while extra do
+                tip.lines[#tip.lines] = tip.lines[#tip.lines] .. " " .. extra
+                extra = table.remove(tip.lines, #tip.texts + 1)
+            end
+        end
+        local maxLineW = 0
+        for i = 1, #tip.lines do
+            local lw = menu.textW(tip.lines[i], 12, false, S)
+            if lw > maxLineW then
+                maxLineW = lw
+            end
+        end
+        local padX = math.floor(11 * S + 0.5)
+        local barW = math.max(2, math.floor(2 * S + 0.5))
+        local lineH = math.floor(16 * S + 0.5)
+        tip.w = math.ceil(maxLineW) + padX * 2 + barW
+        tip.h = #tip.lines * lineH + math.floor(14 * S + 0.5)
+    end
+    local padX = math.floor(11 * S + 0.5)
+    local barW = math.max(2, math.floor(2 * S + 0.5))
+    local lineH = math.floor(16 * S + 0.5)
+    local padY = math.floor(7 * S + 0.5)
+    local mx, my = 0, 0
+    if mouse then
+        mx = mouse.X
+        my = mouse.Y
+    end
+    local gap = math.floor(14 * S + 0.5)
+    local x = mx - tip.w - gap
+    if x < 4 then
+        x = mx + gap + 6
+        if x + tip.w > viewX - 4 then
+            x = viewX - 4 - tip.w
+        end
+        if x < 4 then
+            x = 4
+        end
+    end
+    local y = my - math.floor(tip.h / 2)
+    if y < 4 then
+        y = 4
+    elseif y + tip.h > viewY - 4 then
+        y = viewY - 4 - tip.h
+        if y < 4 then
+            y = 4
+        end
+    end
+    if not off then
+        x = x + (1 - tip.alpha) * 6 * S
+    end
+    x = math.floor(x + 0.5)
+    y = math.floor(y + 0.5)
+    local a = tip.alpha
+    tip.bg.Position = Vector2.new(x, y)
+    tip.bg.Size = Vector2.new(tip.w, tip.h)
+    tip.bg.Transparency = a * 0.96
+    tip.bg.Visible = true
+    tip.bar.Position = Vector2.new(x, y)
+    tip.bar.Size = Vector2.new(barW, tip.h)
+    tip.bar.Color = COL.accent
+    tip.bar.Transparency = a
+    tip.bar.Visible = true
+    for i = 1, #tip.texts do
+        local t = tip.texts[i]
+        if i <= #tip.lines then
+            if t.Text ~= tip.lines[i] then
+                t.Text = tip.lines[i]
+            end
+            t.Position = Vector2.new(x + padX + barW, y + padY + (i - 1) * lineH)
+            t.Color = COL.text
+            if tip.textFade then
+                t.Transparency = a
+            end
+            t.Visible = true
+        else
+            t.Visible = false
+        end
+    end
+end
+
+menu.refreshSlider = function(item, accKey)
+    local value = settings[item.key] or item.min
+    local text
+    if item.decimals == 0 then
+        text = tostring(math.floor(value + 0.5))
+    else
+        text = string.format("%." .. item.decimals .. "f", value)
+    end
+    if item.valueLabel ~= text then
+        item.valueLabel = text
+        item.valueText.Text = text
+    end
+    local t = (value - item.min) / (item.max - item.min)
+    if t < 0 then
+        t = 0
+    elseif t > 1 then
+        t = 1
+    end
+    local th = item.trackH or 16
+    local tw = item.trackW or item.w
+    local tx = item.track.Position.X
+    local ty = item.track.Position.Y
+    local travel = math.max(0, tw - th)
+    local kx = math.floor(tx + t * travel + 0.5)
+    local fw = math.floor(th / 2 + t * travel + 0.5)
+    if fw < 0 then
+        fw = 0
+    elseif fw > tw then
+        fw = tw
+    end
+    if item.fillW ~= fw or item.fillH ~= th then
+        item.fillW = fw
+        item.fillH = th
+        item.fill.Size = Vector2.new(fw, th)
+    end
+    if item.fillX ~= tx or item.fillY ~= ty then
+        item.fillX, item.fillY = tx, ty
+        item.fill.Position = Vector2.new(tx, ty)
+    end
+    if item.knobX ~= kx or item.knobY ~= ty or item.knobS ~= th then
+        item.knobX, item.knobY, item.knobS = kx, ty, th
+        item.knob.Position = Vector2.new(kx, ty)
+        item.knob.Size = Vector2.new(th, th)
+    end
+    if item.fillAccent ~= accKey then
+        item.fillAccent = accKey
+        item.fill.Color = COL.accent
+    end
+end
+
 local function syncMulti(w)
     local list = {}
     for i = 1, #w.options do
@@ -3510,10 +4017,18 @@ local function applyVisibility()
                         item.panel.Visible = subShow
                         for oi = 1, #item.options do
                             local opt = item.options[oi]
-                            opt.box.Visible = subShow
-                            opt.text.Visible = subShow
-                            if opt.colorBtn then
-                                opt.colorBtn.Visible = subShow
+                            if opt.kind == "slider" then
+                                opt.text.Visible = subShow
+                                opt.valueText.Visible = subShow
+                                opt.track.Visible = subShow
+                                opt.fill.Visible = subShow
+                                opt.knob.Visible = subShow
+                            else
+                                opt.box.Visible = subShow
+                                opt.text.Visible = subShow
+                                if opt.colorBtn then
+                                    opt.colorBtn.Visible = subShow
+                                end
                             end
                         end
                     end
@@ -4074,6 +4589,10 @@ local function layoutMenu()
     local cx = mx + sidebarW + math.floor(14 * S + 0.5)
     local cw = mw - sidebarW - math.floor(28 * S + 0.5)
     local cy = my + titleH + math.floor(10 * S + 0.5)
+    active.paneX = cx
+    active.paneW = cw
+    active.paneTop = cy
+    active.paneBottom = my + mh - pad
 
     if active.subs then
         local subH = math.max(18, math.floor(22 * S + 0.5))
@@ -4145,31 +4664,60 @@ local function layoutMenu()
                 item.gearX, item.gearY, item.gearW, item.gearH = gx, gy, gs, gs
                 if menu.expanded == item then
                     local optH = math.max(18, math.floor(24 * S + 0.5))
-                    local pH = #item.options * optH + math.floor(10 * S + 0.5)
+                    local slOptH = math.max(30, math.floor(38 * S + 0.5))
+                    local pH = math.floor(10 * S + 0.5)
+                    for oi = 1, #item.options do
+                        if item.options[oi].kind == "slider" then
+                            pH = pH + slOptH
+                        else
+                            pH = pH + optH
+                        end
+                    end
                     item.h = rowH + pH + rowGap
                     item.panel.Position = Vector2.new(cx, cy + rowH + math.floor(2 * S + 0.5))
                     item.panel.Size = Vector2.new(cw, pH - math.floor(4 * S + 0.5))
                     local sy0 = cy + rowH + math.floor(4 * S + 0.5)
                     local sCheck = math.max(8, math.floor(11 * S + 0.5))
+                    local ry = sy0
                     for oi = 1, #item.options do
                         local opt = item.options[oi]
-                        local ry = sy0 + (oi - 1) * optH
-                        opt.box.Position = Vector2.new(cx + cw - math.floor(14 * S + 0.5) - sCheck, ry + math.floor((optH - sCheck) / 2))
-                        opt.box.Size = Vector2.new(sCheck, sCheck)
                         local textX = cx + math.floor(18 * S + 0.5)
-                        opt.text.Position = Vector2.new(textX, ry + math.floor((optH - 12 * S) / 2))
-                        if opt.colorBtn then
-                            local swSize = math.max(8, math.floor(13 * S + 0.5))
-                            local labelW = menu.textW(menu.tr(opt.label), 12, false, S)
-                            local swX = textX + labelW + math.floor(8 * S + 0.5)
-                            opt.colorBtn.Position = Vector2.new(swX, ry + math.floor((optH - swSize) / 2))
-                            opt.colorBtn.Size = Vector2.new(swSize, swSize)
-                            opt.cbx = swX - math.floor(4 * S + 0.5)
-                            opt.cby = ry
-                            opt.cbw = swSize + math.floor(8 * S + 0.5)
-                            opt.cbh = optH
+                        if opt.kind == "slider" then
+                            local trackX = textX
+                            local trackW = cw - math.floor(36 * S + 0.5)
+                            local trackH = math.max(10, math.floor(14 * S + 0.5))
+                            local trackY = ry + math.floor(22 * S + 0.5)
+                            opt.text.Position = Vector2.new(textX, ry + math.floor(3 * S + 0.5))
+                            opt.valueText.Position = Vector2.new(cx + cw - math.floor(50 * S + 0.5), ry + math.floor(3 * S + 0.5))
+                            opt.track.Position = Vector2.new(trackX, trackY)
+                            opt.track.Size = Vector2.new(trackW, trackH)
+                            opt.trackH = trackH
+                            opt.trackW = trackW
+                            opt.x = trackX
+                            opt.w = trackW
+                            opt.y = ry
+                            opt.h = slOptH
+                            opt.rowH = slOptH
+                            opt.hx, opt.hy, opt.hw, opt.hh = trackX - math.floor(6 * S + 0.5), ry, trackW + math.floor(12 * S + 0.5), slOptH
+                            ry = ry + slOptH
+                        else
+                            opt.box.Position = Vector2.new(cx + cw - math.floor(14 * S + 0.5) - sCheck, ry + math.floor((optH - sCheck) / 2))
+                            opt.box.Size = Vector2.new(sCheck, sCheck)
+                            opt.text.Position = Vector2.new(textX, ry + math.floor((optH - 12 * S) / 2))
+                            if opt.colorBtn then
+                                local swSize = math.max(8, math.floor(13 * S + 0.5))
+                                local labelW = menu.textW(menu.tr(opt.label), 12, false, S)
+                                local swX = textX + labelW + math.floor(8 * S + 0.5)
+                                opt.colorBtn.Position = Vector2.new(swX, ry + math.floor((optH - swSize) / 2))
+                                opt.colorBtn.Size = Vector2.new(swSize, swSize)
+                                opt.cbx = swX - math.floor(4 * S + 0.5)
+                                opt.cby = ry
+                                opt.cbw = swSize + math.floor(8 * S + 0.5)
+                                opt.cbh = optH
+                            end
+                            opt.hx, opt.hy, opt.hw, opt.hh = cx + math.floor(8 * S + 0.5), ry, cw - math.floor(16 * S + 0.5), optH
+                            ry = ry + optH
                         end
-                        opt.hx, opt.hy, opt.hw, opt.hh = cx + math.floor(8 * S + 0.5), ry, cw - math.floor(16 * S + 0.5), optH
                     end
                 else
                     item.h = rowH + rowGap
@@ -4373,6 +4921,8 @@ local function refreshWidgets()
         end
     end
 
+    menu.updateTooltip(animNow, dt)
+
     local tab = uiTabs[menu.tab]
     for i = 1, #tab.items do
         local item = tab.items[i]
@@ -4450,18 +5000,22 @@ local function refreshWidgets()
             if item.options then
                 for oi = 1, #item.options do
                     local opt = item.options[oi]
-                    local onv = settings[opt.key] == true
-                    if opt.on ~= onv or opt.accKey ~= accKey then
-                        opt.on = onv
-                        opt.accKey = accKey
-                        opt.box.Color = onv and COL.accent or COL.track
-                    end
-                    if opt.colorBtn then
-                        local ck = tostring(settings[opt.colorKey])
-                        if opt.swatchKey ~= ck then
-                            opt.swatchKey = ck
-                            local rr, gg, bb = parseHexColor(ck, 150, 150, 158)
-                            opt.colorBtn.Color = Color3.fromRGB(rr, gg, bb)
+                    if opt.kind == "slider" then
+                        menu.refreshSlider(opt, accKey)
+                    else
+                        local onv = settings[opt.key] == true
+                        if opt.on ~= onv or opt.accKey ~= accKey then
+                            opt.on = onv
+                            opt.accKey = accKey
+                            opt.box.Color = onv and COL.accent or COL.track
+                        end
+                        if opt.colorBtn then
+                            local ck = tostring(settings[opt.colorKey])
+                            if opt.swatchKey ~= ck then
+                                opt.swatchKey = ck
+                                local rr, gg, bb = parseHexColor(ck, 150, 150, 158)
+                                opt.colorBtn.Color = Color3.fromRGB(rr, gg, bb)
+                            end
                         end
                     end
                 end
@@ -4472,53 +5026,7 @@ local function refreshWidgets()
                 end
             end
         elseif item.kind == "slider" then
-            local value = settings[item.key] or item.min
-            local text
-            if item.decimals == 0 then
-                text = tostring(math.floor(value + 0.5))
-            else
-                text = string.format("%." .. item.decimals .. "f", value)
-            end
-            if item.valueLabel ~= text then
-                item.valueLabel = text
-                item.valueText.Text = text
-            end
-            local t = (value - item.min) / (item.max - item.min)
-            if t < 0 then
-                t = 0
-            elseif t > 1 then
-                t = 1
-            end
-            local th = item.trackH or 16
-            local tw = item.trackW or item.w
-            local tx = item.track.Position.X
-            local ty = item.track.Position.Y
-            local travel = math.max(0, tw - th)
-            local kx = math.floor(tx + t * travel + 0.5)
-            local fw = math.floor(th / 2 + t * travel + 0.5)
-            if fw < 0 then
-                fw = 0
-            elseif fw > tw then
-                fw = tw
-            end
-            if item.fillW ~= fw or item.fillH ~= th then
-                item.fillW = fw
-                item.fillH = th
-                item.fill.Size = Vector2.new(fw, th)
-            end
-            if item.fillX ~= tx or item.fillY ~= ty then
-                item.fillX, item.fillY = tx, ty
-                item.fill.Position = Vector2.new(tx, ty)
-            end
-            if item.knobX ~= kx or item.knobY ~= ty or item.knobS ~= th then
-                item.knobX, item.knobY, item.knobS = kx, ty, th
-                item.knob.Position = Vector2.new(kx, ty)
-                item.knob.Size = Vector2.new(th, th)
-            end
-            if item.fillAccent ~= accKey then
-                item.fillAccent = accKey
-                item.fill.Color = COL.accent
-            end
+            menu.refreshSlider(item, accKey)
         elseif item.kind == "multi" then
             local count = 0
             for oi = 1, #item.options do
@@ -6101,9 +6609,14 @@ local function menuFrame(mx, my, pressed, rightPressed)
                             return
                         end
                         if opt.hx and inside(mx, my, opt.hx, opt.hy, opt.hw, opt.hh) then
-                            settings[opt.key] = not settings[opt.key]
-                            settingsDirty = true
-                            updateESP()
+                            if opt.kind == "slider" then
+                                menu.activeSlider = opt
+                                setSliderFromMouse(opt, mx)
+                            else
+                                settings[opt.key] = not settings[opt.key]
+                                settingsDirty = true
+                                updateESP()
+                            end
                             return
                         end
                     end
@@ -6263,6 +6776,7 @@ end
 
 local function closeMenu()
     menu.visible = false
+    menu.keyUpSince = nil
     menu.dragging = false
     menu.activeSlider = nil
     menu.openPopup = nil
@@ -6279,6 +6793,7 @@ end
 
 local function openMenu()
     menu.visible = true
+    menu.keyUpSince = nil
     menu.dragging = false
     menu.activeSlider = nil
     menu.resetHover()
@@ -6472,6 +6987,24 @@ end
     end
 end)()
 
+local inputBlock = { active = false }
+
+local function setInputBlock(on)
+    on = on and true or false
+    if inputBlock.active == on then
+        return
+    end
+    inputBlock.active = on
+    if type(setrobloxinput) ~= "function" then
+        return
+    end
+    pcall(setrobloxinput, not on)
+end
+
+STATE.releaseInputBlock = function()
+    setInputBlock(false)
+end
+
 STATE.conn = RunService.RenderStepped:Connect(function()
     if not STATE.alive then
         return
@@ -6556,15 +7089,27 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         elseif menu.justBound then
             menu.justBound = false
             menu.keyDown = menuDown
+            menu.keyUpSince = nil
         else
-            if focused and menuDown and not menu.keyDown then
-                if menu.visible then
-                    closeMenu()
-                else
-                    openMenu()
+            if focused and menuDown then
+                menu.keyUpSince = nil
+                if not menu.keyDown then
+                    menu.keyDown = true
+                    if menu.visible then
+                        closeMenu()
+                    else
+                        openMenu()
+                    end
+                end
+            elseif menu.keyDown then
+                if not menu.keyUpSince then
+                    menu.keyUpSince = now
+                end
+                if now - menu.keyUpSince >= 0.08 then
+                    menu.keyDown = false
+                    menu.keyUpSince = nil
                 end
             end
-            menu.keyDown = menuDown
         end
     end
 
@@ -6683,4 +7228,5 @@ STATE.conn = RunService.RenderStepped:Connect(function()
         renderESP()
         renderPlayers(now)
     end
+    setInputBlock(settings.blockInput == true and menu.visible)
 end)
